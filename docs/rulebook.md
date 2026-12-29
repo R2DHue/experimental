@@ -79,6 +79,16 @@ All simulation coordinates are in **game units**, independent of screen pixels o
    - Pressing `B` again or pushing any valid direction releases the brake and resumes driving.
 9. **Wheel animation:** The 4-frame StarBuggy wheel cycle advances proportionally to distance traveled (`1` frame per `2.0` game units moved), freezing when stopped.
 
+
+### 8x8 Pacing (v222 of the current game)
+- The default maze is 8x8. Its roads are the same 24 game units apart as on 9x9, but it is only 8 blocks (192 units) from the first road to the last, against 9 blocks (216 units) on 9x9, and it is drawn zoomed by 240/216 = 10/9 to fill the screen.
+- So at the old speeds everything crossed the maze in 8/9 of the time and moved 10/9 as fast on screen. The current game now runs its clock at MAZE_PACE = N / 9 (8/9 = 0.8889 on 8x8), tunable with ?speed=<factor> (1 = that default).
+- The new engine should use the same pacing on 8x8: multiply every speed by N / 9.
+  - StarBuggy cruise: 75.0 * 8/9 = 66.67 game units/sec on 8x8 (was 75.0).
+  - Missiles: 165.0 * 8/9 = 146.67 game units/sec on 8x8 (was 165.0).
+  - Crossing the maze then takes the same time as on 9x9, and on-screen speed is 80/81 of the 9x9 speed (about 1.2% slower).
+  - Scale accelerations, turn timing and per-step timers by the same factor so the balance stays the same; the enemy hunt stages still change at 5, 3 and 1 enemies left.
+
 ---
 
 ## 4. Missiles & Unified Weapons (Phase 2 — Complete)

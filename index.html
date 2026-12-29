@@ -1082,6 +1082,28 @@ function mazeBaseBlit(imgData){ // blit the tiny 240x256 ROM bitmap onto #c, sca
   ctx.drawImage(mazeBaseBuf,0,0,240,MAZE_HEADER_KEEP,0,0,240,MAZE_HEADER_KEEP);
 }
 // ==================== END MAZE GRID SIZE ====================
+
+// ==================== v222: 8x8 PACING (slow the whole game to match the smaller maze) ====================
+// Why: on the smaller maze the roads are the same 24 game px apart, and every car, enemy, alien and missile
+// still moves the same number of game px per second as on the 9x9 board. But there are fewer roads to cross:
+// from the first road to the last is 8 blocks (192 game px) on 8x8, against 9 blocks (216 game px) on 9x9.
+// So everyone crosses the maze in 8/9 of the time. On top of that the 8x8 playfield is zoomed by
+// 240/216 = 10/9 to fill the screen, so everything also moves 10/9 as fast on screen (measured: the
+// StarBuggy's cruise went from about 179 to about 200 CSS px/s at iPad size, and a maze crossing from
+// about 2.9 s to about 2.55 s).
+// Fix: run the game's clock at MAZE_BUILDINGS/9 of its old rate (8/9 = 0.888... on 8x8; 1 on 9x9). One clean
+// global slowdown: the ROM, the extra missiles, mines, pills, the baby and every per-step timer all advance
+// together, so the balance between the StarBuggy, the enemies, the alien and the missiles is unchanged, and
+// the hunt stages still switch at 5, 3 and 1 enemies left.
+//   crossing time, 8x8: 192 / (v * 8/9) = 216 / v, the same as 9x9.
+//   on-screen speed, 8x8: v * 8/9 * 10/9 = v * 80/81, about 1.2% slower on screen than 9x9.
+// ?speed=<factor> tunes it: 1 (or absent) = this computed default, 0.9 = 10% slower than the default,
+// 1.125 = back to the old v221 pace on 8x8. Values from 0.25 to 4 are accepted.
+const MAZE_PACE=MAZE_BUILDINGS/9;     // the slowdown that matches the maze size (8/9 on the default 8x8 maze)
+const SPEED_TUNE=(()=>{const q=location.search.match(/[?&]speed=(\d*\.?\d+)/);if(q){const f=parseFloat(q[1]);if(f>=0.25&&f<=4)return f;}return 1;})();
+const GAME_SPEED=MAZE_PACE*SPEED_TUNE; // game steps per second = 60 * GAME_SPEED
+const STEP_MS=1000/60/GAME_SPEED;      // real milliseconds per game step (16.67 ms on 9x9, 18.75 ms on 8x8)
+// ==================== END 8x8 PACING ====================
 const alive=()=>boardUp()&&(m.mol&15)<8;
 const isEnemy=t=>t<0x20; // $00-$07 moving up, $08-$0F down, $10-$17 right, $18-$1F left
 const scr=(x,y)=>[228-x,244-y]; // game coords -> center of sprite on the 240x256 canvas
@@ -3471,7 +3493,7 @@ function playerExplosionDot(D,col){const key=D+'|'+col;let c=pexDotCache.get(key
   else{g.fillStyle=col;g.beginPath();g.arc(D/2,D/2,D/2,0,Math.PI*2);g.fill();} // expdot.png missing: a plain round dot
   if(pexDotImg.complete&&pexDotImg.naturalWidth)pexDotCache.set(key,c);return c;}
 function playerExplosionDraw(){ // the dots, on top of everything
-  if(!boom||!boom.on)return;const P=boom.P,t=(boom.f+Math.min(1,acc*0.06))/60,u=t/P.T;if(u>=1)return;
+  if(!boom||!boom.on)return;const P=boom.P,t=(boom.f+Math.min(1,acc/STEP_MS))/60,u=t/P.T;if(u>=1)return;
   const K=boom.v*playerExplosionDistance(t,P); // game pixels flown by a dot of distance share 1
   fx.setTransform(1,0,0,1,0,0);const W=fxc.width,H=fxc.height;
   if(boom.f<PE.PLAYER_EXPLOSION_FLASH_FRAMES){fx.fillStyle=`rgba(255,255,255,${PE.PLAYER_EXPLOSION_FLASH_OPACITY})`;fx.fillRect(0,0,W,H);}
@@ -5142,7 +5164,7 @@ let extraKill=false,levelPlay=0;       // extraKill: one died in this step - the
 function extraTouch(){ // does one of them touch the starbuggy? (their bodies, 8 x 8 as his is - never the legs, which are only drawn)
   if(!extras.length||m.ram[0xb1]===0)return false;const pc=m.mol&15;if(pc>=4||m.hideP||!alive()||!started)return false;const [cx,cy]=mineCarCenter();
   return extras.some(z=>Math.abs(z.x-cx)<7&&Math.abs(z.y-cy)<7);}
-function extraAt(z){const u=frozen||paused?1:Math.min(1,acc/(1000/60)),k=animT-z.hitT<ALIEN_KNOCK_MS?ALIEN_KNOCK_PX:0;let x=z.px+(z.x-z.px)*u+z.kx*k,y=z.py+(z.y-z.py)*u+z.ky*k; // between two steps of the game, for 120 Hz screens
+function extraAt(z){const u=frozen||paused?1:Math.min(1,acc/STEP_MS),k=animT-z.hitT<ALIEN_KNOCK_MS?ALIEN_KNOCK_PX:0;let x=z.px+(z.x-z.px)*u+z.kx*k,y=z.py+(z.y-z.py)*u+z.ky*k; // between two steps of the game, for 120 Hz screens
   if(z.mine){const P=MINE_ALIEN_TUG_SECONDS*1000,q=(animT%P)/P,pull=1-MINE_ALIEN_TUG_REST_SHARE,a=q<pull?Math.sin(q/pull*Math.PI)*MINE_ALIEN_TUG_PIXELS*((Math.floor(animT/P)&1)?-1:1):0;x+=extraDirs[z.dir][0]*a;y+=extraDirs[z.dir][1]*a;}
   if(warpFrameNow()>=0){const w=warpOffset(x+8,y);x+=w[0];y+=w[1];}return [x,y];}
 function extraDraw(){ // with the overlay at 1:1 canvas pixels
@@ -5192,7 +5214,7 @@ function glideTick(){ // step(), right after the game has run one frame: note wh
   if(alive())glideTo(GLIDE_CAR,m.s1x,m.s1y,0);else glides[GLIDE_CAR].on=false;
 }
 function glideAlienTick(){if(!SMOOTH_MOTION_ON)return;if(specPos)glideTo(GLIDE_ALIEN,specPos.x,specPos.y,0);else glides[GLIDE_ALIEN].on=false;} // after specFind
-function glideNow(){return glideShown=Math.max(glideShown,glideClock-1000/60+(frozen||paused?1000/60:Math.min(17,acc)));} // the moment being drawn: between the last two game frames (one 60th of a second behind), so every hop is known before it is drawn
+function glideNow(){return glideShown=Math.max(glideShown,glideClock-1000/60+(frozen||paused?1000/60:Math.min(1,acc/STEP_MS)*1000/60));} // the moment being drawn: between the last two game frames (one 60th of a second behind), so every hop is known before it is drawn
 const glideKey=(d,x,y)=>d|(x<<2)|(y<<13);
 function glideEnemies(){ // drawEnemies: direction and place on the board -> that enemy's glide
   const M=new Map();if(SMOOTH_MOTION_ON)for(let i=0;i<10;i++){const g=glides[i];if(g.on)M.set(glideKey(g.d,g.x,g.y),g);}return M;}
@@ -5210,6 +5232,7 @@ if(SMOOTH_MOTION_ON)m.cpu.hooks[0x2D07]=c=>{ // ObjMove: an enemy or the alien i
 // 
 //            ---------- main loop ----------
 let paused=false,last=performance.now(),acc=0;
+let audioFrames=0,audioClock=0,audioLast=performance.now(); // v222: sound frames the game steps have made ahead of the real-time 60 Hz sound clock
 const SPEC_KILL_HOLD=40; // frames (60 a second): the shortest the board is held still when a Spectar is shot, on top of the game's own pause
 const SPEC_KILL_MAX=550;  // ...and it is held until the death scream has played to its end, but never longer than this (720 = 12 s)
 const BOOM=[[8,8],[9,9],[10,8],[11,9],[12,8],[13,30]]; // the game's explosion: [picture, frames], measured from the game itself
@@ -5727,7 +5750,12 @@ function hitFlashShow(){const T=hitFlashTotal(),p=T-hitFlashLeft,on=hitFlashLeft
 let loopFaults=0;
 function loop(t){try{loopBody(t);}catch(e){if(loopFaults++<20)console.error(e);acc=0;extras=extras.filter(extraSane);requestAnimationFrame(loop);}}
 function loopBody(t){sndDbgUpdate(t);acc+=Math.min(100,t-last);last=t;
-  if(!paused)while(acc>=1000/60){step();if(hitFlashLeft>0&&!hitFlashNew)hitFlashLeft--;hitFlashNew=false;if(warpPreview>=0&&++warpPreview>=HY_DUR)warpPreview=warpLoop?0:-1;acc-=1000/60;} else acc=0; // warpPreview: the ?tune panel's preview runs on the game's clock
+  if(!paused)while(acc>=STEP_MS){step();audioFrames++;if(hitFlashLeft>0&&!hitFlashNew)hitFlashLeft--;hitFlashNew=false;if(warpPreview>=0&&++warpPreview>=HY_DUR)warpPreview=warpLoop?0:-1;acc-=STEP_MS;} else acc=0; // warpPreview: the ?tune panel's preview runs on the game's clock
+  // v222: the game steps slower than 60 a second on the smaller maze, but the sound is still made 60 frames a
+  // second of real time: fill in the missing sound frames (no new game events) so nothing underruns or slows down.
+  if(!paused&&GAME_SPEED!==1){audioClock+=Math.min(100,t-audioLast);while(audioClock>=1000/60){audioClock-=1000/60;if(audioFrames>0)audioFrames--;else au.frame([],FCYC);}}
+  else {audioClock=0;audioFrames=0;}
+  audioLast=t;
   m.extra=ghosts.map(g=>[g.code,g.x,g.y,g.col,g.art]);
   m.hiEnemies=enemiesReady();m.hiCar=carReady();m.hiSpec=specReady();
   hitFlashShow();
