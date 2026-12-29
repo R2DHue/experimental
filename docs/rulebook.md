@@ -145,6 +145,32 @@ All simulation coordinates are in **game units**, independent of screen pixels o
 
 ---
 
+### Enemy Ramp (current game, v223 recalibration)
+
+This section describes the enemies in the current ROM-plus-overlay game, which the native engine (Phase 4) will reproduce.
+
+**The original 1980 ramp, in plain words** (read from the ROM; enemies left = ACTIVE, `$B1`, 10 at the start of a screen):
+- **Speed (`$2CF4`):** with 4 or more enemies left, every enemy moves at one pace: a delay of 4, one 2-pixel move every 5 ticks. There is no speed change at 5 left. With 3 or fewer left, the delay becomes (enemies left) + TARGDLY (`$28`). TARGDLY starts at 3 in the first game and drops by 1 at the start of each later screen, down to 0. So on the first screen the last three are *not* faster than the pack (3 left: delay 6; 2 left: 5; 1 left: 4). On later screens, with TARGDLY at 0, they are: 3 left: delay 3; 2 left: 2; 1 left: 1.
+- **Aggression (`$29D7`):** with 4 or more left, an enemy chases only when the StarBuggy is within about 7 tiles. With 3 or fewer left, every enemy hunts all the time, wherever the StarBuggy is.
+- **Aim (`$280B`):** with 3 or more left, an enemy that is not hunting picks a direction toward the StarBuggy only every so often (a counter reloaded with the number left). With fewer than 3 left, it heads toward the StarBuggy at every decision.
+- **Looks:** the enemies' flashing lights turn red at 3 or fewer left.
+- The ROM has no check for 5 enemies left. Its steps come at 3 or fewer left, and again below 3.
+- Measured on the 8x8 maze with the ROM rules (a still StarBuggy, 6 trials): enemies moved 47, 53, 43 and 63 game px/s at 10, 5, 3 and 1 left, and the share of turns toward the StarBuggy rose from 0.60 to 0.72, 0.84 and 0.80. The median time to catch the still StarBuggy was 4.2, 4.5, 8.9 and 8.8 s.
+
+**The add-on layers:**
+- **v149–v212, the patrol rules:** enemies wander on patrol (white) and chase (red) only after they have seen the StarBuggy ahead of them in their lane. A red one can be shaken off by turning (5 turns ahead, or 4 wrong turns by v212). With 3 or fewer left, a red one stays red, and after 20 s even those that never saw you turn red. A red one drives at one move every 6 ticks, a little slower than the 1980 pack, and aims with chances 0.5 (near) and 0.25 (far). This layer has almost no ramp of its own.
+- **v213, the hunt in stages:** at 10, 5, 3 and 1 left, a red enemy's ticks per move go 6, 5, 4, 3; its near aim 0.65, 0.80, 0.95, 1.00; its far aim 0.40, 0.60, 0.85, 1.00; and it "hears" the StarBuggy within 3, 6, 9, 30 tiles, even around corners. Shaking one off needs 6 turns ahead or 6 wrong turns, and the last ones that never saw you wake after 8 s instead of 20 s.
+- **v214, missile awareness:** every enemy and alien watches for missiles on its own road. A red one's chance to dodge is 0.50, 0.60, 0.75, 0.90 by stage; a white one's 0.40; an alien's 0.60. Enemies also waited for missiles crossing in front of them, and the last enemy dodged when the StarBuggy was merely aiming at it before firing.
+
+**v223 dials** (the owner: the red enemies "act like angry hornets now ... dial back the speed and aggressiveness a little"). Each dial keeps a share of what v213–v214 added:
+- `?enemyspeed=<factor>`: share of the added speed boost kept (default 0.5). 0 = one move every 6 ticks at every stage; 1 = the full v214 stages. The boost is scaled in speed, and fractional ticks are spread over moves.
+- `?aggro=<0..1>`: share of the added aggression kept (default 0.4): near/far aim, hearing, shaking off (5/4 before v213, 6/6 since), and the wake time (20 s before, 8 s since).
+- `?dodge=<0..1>`: share of the missile awareness kept (default 0.5). 0 = nobody notices missiles.
+- `?classic=1`: all v213–v214 additions off, giving the pre-v213 (v212) enemies with the patrol rules.
+- Below full dodge strength, dodging is reactive: an enemy reacts only to a missile coming at it along its own road, only after that missile has been in sight for 0.35 s, and only with its (scaled) chance. It no longer waits for missiles crossing in front, and never dodges just because the StarBuggy is aiming at it.
+- Defaults give red ticks per move of 6.00, 5.45, 4.80 and 4.00 at 10, 5, 3 and 1 left (v214: 6, 5, 4, 3), and dodge chances of 0.25, 0.30, 0.38 and 0.45.
+- These dials are separate from the v222 pace: `MAZE_PACE` and `?speed` are unchanged.
+
 ## 7. Special Features, Flow & Audio (Phases 3–5 — Stub)
 
 - **Mines (Phase 3):** Up to 3 active mines laid behind the car, trapping enemies and hatched aliens.

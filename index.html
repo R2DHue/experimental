@@ -4530,6 +4530,22 @@ function drawAlienBonus(){ // with the overlay at board pixels
 //    abrupt drop - turns white and wanders again. Driving straight never shakes it; turning does. (v149-v162: RED_FORGET_SECONDS + _TURNS.)
 //  - Each enemy keeps its own state: one can be chasing you while the others still patrol.
 // The alien (the creature from the nest) is not affected: it has its own rules (see ALIEN).
+// ---- v223: ENEMY RECALIBRATION (the owner: the red enemies "act like angry hornets now ... dial back the speed and aggressiveness a little") ----
+// v213-v214 added speed, aggression and missile awareness on top of the calmer v212 enemies. These settings scale those additions back.
+//   ?enemyspeed=<factor>  scales the ADDED speed boost (0 = the v212 chase speed, one move every 6 ticks, at every stage; 1 = the full v214 stages)
+//   ?aggro=<0..1>         scales the ADDED aggression: surer aim, hearing you through walls, harder to shake off, sooner waking of the last three
+//   ?dodge=<0..1>         scales missile awareness (0 = nobody notices missiles, as before v213)
+//   ?classic=1            all the v213-v214 additions off: the pre-v213 (v212) enemies, with the patrol, sight and trail rules as they were then
+const ENEMY_CLASSIC=/[?&]classic=1(&|$)/.test(location.search);
+const enemyParam=(name,def,lo,hi)=>{const v=new URLSearchParams(location.search).get(name);const q=v!==null&&/^\d*\.?\d+$/.test(v)?[v,v]:null;if(!q)return def;const f=parseFloat(q[1]);return Number.isFinite(f)?Math.max(lo,Math.min(hi,f)):def;};
+const ENEMY_SPEED_BOOST=0.5;           // default ?enemyspeed: share of the v213 speed boost kept. 0.5 = half of it
+const ENEMY_AGGRO_KEEP=0.4;            // default ?aggro: share of the v213 aggression boost kept
+const ENEMY_DODGE_KEEP=0.5;            // default ?dodge: share of the v214 missile awareness kept
+const ENEMY_SPEED_F=ENEMY_CLASSIC?0:enemyParam('enemyspeed',ENEMY_SPEED_BOOST,0,2);
+const ENEMY_AGGRO_F=ENEMY_CLASSIC?0:enemyParam('aggro',ENEMY_AGGRO_KEEP,0,1);
+const ENEMY_DODGE_F=ENEMY_CLASSIC?0:enemyParam('dodge',ENEMY_DODGE_KEEP,0,1);
+const DODGE_REACTION_SECONDS=0.35;     // missile awareness: how long a missile must be in sight, coming at it along its own road, before an enemy reacts. ↑ slower to react
+const DODGE_LANE_ONLY=true;            // true: an enemy only reacts to a missile coming at it along its OWN road (not one crossing in front, not one it is merely being aimed at)
 const RED_PATROL_ON=true;              // false: the 1980 rules (chase within 7 tiles, everybody chases with 3 or fewer left, ROM speeds)
 const RED_PATROL_TICKS_PER_MOVE=15;    // white (patrol) speed: one 2-pixel move every this many ticks (145 a second). ↑ BIGGER = slower. v171: 13 (was 7), sluggish
 // v213 (the owner): THE HUNT, in stages: the fewer enemies are left, the more dangerous each one is. The line that counts is the last one whose "left" is not below the number of enemies left.
@@ -4538,14 +4554,19 @@ const RED_PATROL_TICKS_PER_MOVE=15;    // white (patrol) speed: one 2-pixel move
 //   hears: once red, it does not lose you while you are within this many tiles, wherever you turn (a building and its road are 3 tiles). It never makes a white one notice you
 //   dodge: how likely a red one is to do something about a missile it sees coming (MISSILE AWARENESS, below): 0 = never ... 1 = every time
 //   aims: true = it also gets out of the way when you are only aiming at it
-const HUNT_STAGES_ON=true;             // false = the three numbers below for everybody, all the time (v212)
+const HUNT_STAGES_ON=!ENEMY_CLASSIC;   // false = the three numbers below for everybody, all the time (v212). v223: ?classic=1 turns the stages off
 const HUNT_STAGES=[
   {left:10, ticks:6, near:0.65, far:0.40, hears:3,  dodge:0.50},
   {left:5,  ticks:5, near:0.80, far:0.60, hears:6,  dodge:0.60},
   {left:3,  ticks:4, near:0.95, far:0.85, hears:9,  dodge:0.75},   // murder hornets
   {left:1,  ticks:3, near:1.00, far:1.00, hears:30, dodge:0.90, aims:true}];  // the last one: faster than you, and it sees your shots coming
 const HUNT_PLAIN={get ticks(){return RED_CHASE_TICKS_PER_MOVE;},get near(){return RED_CHASE_AIM;},get far(){return RED_CHASE_AIM_FAR;},hears:0,dodge:0};
-function huntNow(){if(!HUNT_STAGES_ON||!realGame)return HUNT_PLAIN;const n=m.ram[0xB1];let q=HUNT_STAGES[0];for(const z of HUNT_STAGES)if(n<=z.left)q=z;return q;}
+// v223: the stage in force, with the added boosts scaled by the settings above. ticks may be fractional (see the chase clock in the $2CF4 hook).
+const HUNT_BASE_TICKS=6;               // the v212 red chase speed: one move every 6 ticks. Speed boosts are measured from here
+function huntNow(){if(!HUNT_STAGES_ON||!realGame)return HUNT_PLAIN;const n=m.ram[0xB1];let q=HUNT_STAGES[0];for(const z of HUNT_STAGES)if(n<=z.left)q=z;
+  const sp=HUNT_BASE_TICKS/(1+ENEMY_SPEED_F*(HUNT_BASE_TICKS/q.ticks-1)); // scale the speed boost, not the ticks
+  return {left:q.left,ticks:sp,near:RED_CHASE_AIM+(q.near-RED_CHASE_AIM)*ENEMY_AGGRO_F,far:RED_CHASE_AIM_FAR+(q.far-RED_CHASE_AIM_FAR)*ENEMY_AGGRO_F,
+    hears:q.hears*ENEMY_AGGRO_F,dodge:q.dodge*ENEMY_DODGE_F,aims:!!q.aims&&ENEMY_DODGE_F>=1&&!DODGE_LANE_ONLY};}
 const RED_CHASE_TICKS_PER_MOVE=6;      // red (chase) speed. v171: 7 (was 5, and nearer 4 with the lunge). ↓ SMALLER = faster: 5 = the 1980 pack's speed; 2 = missile speed
 const RED_CHASE_FRENZY=false;          // false: a seen enemy pursues the 1980 way (above). true: it hunts you everywhere, every tile (v149-v150's hornets)
 const RED_CHASE_LUNGE=false;           // true: a chasing enemy gets the 1980 quick extra move at every tile within about 7 tiles of you. v171: false (it made them frantic)
@@ -4553,8 +4574,10 @@ const RED_CHASE_AIM=0.5;               // v171: how surely a red enemy steers at
 const RED_CHASE_AIM_FAR=0.25;          // ... and when it is farther away than that
 const RED_SIGHT_NEEDS_FACING=true;     // true: it only sees AHEAD (the way it is driving). false: it sees both ways along its lane
 const RED_FORGET_SECONDS=8.0,RED_FORGET_TURNS=5; // (v149-v162: lost after this long out of sight AND this many turns - retired by v163's trail, below)
-const RED_LOSE_FORKS_AHEAD=6;          // shaking it off: you are this many turns ahead of it, out of its sight (turns it has not followed). ↑ harder to lose
-const RED_LOSE_WRONG_TURNS=6;          // ... or it has turned wrong this many times (where you did not turn, or the other way). ↑ harder to lose
+const RED_LOSE_FORKS_AHEAD_V212=5,RED_LOSE_FORKS_AHEAD_V213=6;
+const RED_LOSE_FORKS_AHEAD=Math.round(RED_LOSE_FORKS_AHEAD_V212+(RED_LOSE_FORKS_AHEAD_V213-RED_LOSE_FORKS_AHEAD_V212)*ENEMY_AGGRO_F); // v223: 5 before v213, 6 since          // shaking it off: you are this many turns ahead of it, out of its sight (turns it has not followed). ↑ harder to lose
+const RED_LOSE_WRONG_TURNS_V212=4,RED_LOSE_WRONG_TURNS_V213=6;
+const RED_LOSE_WRONG_TURNS=Math.round(RED_LOSE_WRONG_TURNS_V212+(RED_LOSE_WRONG_TURNS_V213-RED_LOSE_WRONG_TURNS_V212)*ENEMY_AGGRO_F); // v223: 4 before v213, 6 since          // ... or it has turned wrong this many times (where you did not turn, or the other way). ↑ harder to lose
 // ---- v165: THE PATROL BRAIN (the owner: "truly on patrol ... canvassing every street, every alley, every nook and cranny") ----
 // A white enemy on patrol no longer drifts toward you the 1980 way. At every tile the 1980 code still works out which ways are open (and still
 // carries out the move), but the CHOICE is ours: the game remembers when every bit of road was last driven by any enemy, and a patrol takes
@@ -4578,7 +4601,8 @@ const RED_LAST_ALWAYS_CHASE=0;         // when this many enemies or fewer are le
 const RED_STAYS_RED_AT_ENEMIES_LEFT=3; // v190 (the owner's rule): with this many enemies or fewer left on the screen, a red one can no longer be shaken off: it never turns white
                                        //   again, not even if you lose a starbuggy and come back. (A white one still has to see you first.) 0 = never; ↑ from sooner on
 const RED_LAST_REMEMBER=true;          // v197: the moment only that many are left, every one that has EVER seen you on this board turns red again, for good. false: only those that are red just then
-const RED_LAST_WAKE_SECONDS=8;         // v197 (against loitering): ... and this long after that, the ones that never saw you turn red too, wherever they are. The clock keeps its time when you
+const RED_LAST_WAKE_V212=20,RED_LAST_WAKE_V213=8;
+const RED_LAST_WAKE_SECONDS=RED_LAST_WAKE_V212+(RED_LAST_WAKE_V213-RED_LAST_WAKE_V212)*ENEMY_AGGRO_F; // v223: 20 s before v213, 8 s since         // v197 (against loitering): ... and this long after that, the ones that never saw you turn red too, wherever they are. The clock keeps its time when you
                                        //   lose a starbuggy. ↓ sooner, 0 = never
 const RED_BEACON_SHOWS_CHASE=true;     // v153/v154 (the owner's idea): true = an enemy that has seen you and is after you is RED with its beacon
                                        //   flashing (enemy.png); one on patrol - or one you have shaken off - is WHITE with a red frame and ring and a
@@ -4694,7 +4718,7 @@ if(RED_PATROL_ON){const H=m.cpu.hooks;
   H[0x2CF4]=c=>{const i=redIdx();if(i<0)return;const R=m.ram;R[0x0E]=0;
     if(R[0x0C]&0x80){c.a=4;return 0x2D07;}                                          // dying: at the 1980 pace
     if(dodgeHold[i]&&m.vram[((R[0x10]|(R[0x11]<<8))-0x4000)&1023]!==0x21&&m.vram[(((R[0x10]|(R[0x11]<<8))-0x4000)+((R[0x0C]&0x10)?1:32))&1023]!==0x21){R[0x0F]=2;return 'rts';} // v214: it lets a missile cross in front of it
-    if(redChasing(i)){patrolWait[i]=0;patrolBack[i]=false;c.a=Math.max(0,huntNow().ticks-1);return 0x2D07;}
+    if(redChasing(i)){patrolWait[i]=0;patrolBack[i]=false;c.a=chaseDelay(i,huntNow().ticks);return 0x2D07;} // v223: fractional ticks allowed
     if(dodging(i)){patrolWait[i]=0;patrolBack[i]=false;c.a=Math.max(0,DODGE_DASH_TICKS-1);return 0x2D07;} // v214: a white one runs for it
     // v171: a patrol looks around every 3 ticks and moves when its wait is over - so a missile that hits it while it stands still kills it at once
     const a=((R[0x10]|(R[0x11]<<8))-0x4000)&1023,hit=m.vram[a]===0x21||m.vram[(a+((R[0x0C]&0x10)?1:32))&1023]===0x21;
@@ -5036,11 +5060,13 @@ window.__human={get h(){return human;},get due(){return humanDue;},force(){human
 // NO X-RAY VISION: only what can be seen from where it is, along its own road (and, standing on a crossing, along the other). It never knows of a missile in a road it is about to turn into.
 // Each one decides once per missile whether it reacts at all (the chances below), so nobody is a perfect dodger. Your best shots: from close by, in the middle of a block, or from behind.
 // Contacts: redSightTick (dodgeLook), the move timing at $2CF4, glide timing at $2D07, extraTurn (the extra aliens).
-const DODGE_ON=true;                   // false = nobody notices missiles
-const WHITE_DODGE=0.40;                // how likely a WHITE enemy is to react: 0 = never ... 1 = every time. (The red ones: dodge, in HUNT_STAGES)
-const ALIEN_DODGE=0.60;                // the same for the aliens. One that has just been hit is stunned and cannot
+const DODGE_ON=ENEMY_DODGE_F>0;        // false = nobody notices missiles (v223: ?dodge=0 or ?classic=1)
+const WHITE_DODGE_V214=0.40;           // how likely a WHITE enemy is to react: 0 = never ... 1 = every time. (The red ones: dodge, in HUNT_STAGES)
+const ALIEN_DODGE_V214=0.60;           // the same for the aliens. One that has just been hit is stunned and cannot
 const ENEMIES_SEE_BEHIND=false;        // THE OPEN QUESTION: true = they also notice what comes from BEHIND them: a missile, and (the white ones) the starbuggy itself. To compare: ?behind=1 or ?behind=0 in the address
 const SEES_BEHIND=/[?&]behind=/.test(location.search)?/[?&]behind=1/.test(location.search):ENEMIES_SEE_BEHIND;
+const WHITE_DODGE=WHITE_DODGE_V214*ENEMY_DODGE_F; // v223: scaled by ?dodge
+const ALIEN_DODGE=ALIEN_DODGE_V214*ENEMY_DODGE_F; // v223: scaled by ?dodge
 const DODGE_DASH_TICKS=6;              // how fast a white one runs for it (as the red ones' ticks: ↓ faster)
 const DODGE_MISSILE_SPEED=2.25*60;     // NOT A SETTING: how fast your missiles fly, game pixels a second
 const DODGE_WAY=[[0,-1],[0,1],[1,0],[-1,0]]; // headings: up, down, right, left
@@ -5050,13 +5076,21 @@ function missilesNow(){const R=m.ram,sg=v=>v===0?0:v<128?-1:1,L=[];if(R[0x31])L.
 function missileSeen(k,x,y,hx,hy){ // the nearest missile that something at x, y, heading hx, hy, sees coming at it: {far, same (flying the way it is heading: from behind), cross (on the other road)} or null
   let best=null;const q=dodgeMind.get(k),knows=q&&frameNo-q.last<45;
   for(const [mx,my,dx,dy] of missilesNow()){const far=(x-mx)*dx+(y-my)*dy;if(far<=0||Math.abs((x-mx)*dy)+Math.abs((y-my)*dx)>=7)continue;const way=dx*hx+dy*hy;
-    if(way>0&&!SEES_BEHIND&&!knows)continue;if(!best||far<best.far)best={far,same:way>0,cross:way===0};}
+    if(way>0&&!SEES_BEHIND&&!knows)continue;if(way===0&&DODGE_LANE_ONLY&&ENEMY_DODGE_F<1)continue; // v223: only a missile on its own road
+    if(!best||far<best.far)best={far,same:way>0,cross:way===0};}
   return best;}
-function dodgeWill(k,chance){let q=dodgeMind.get(k);if(!q||frameNo-q.last>=45||frameNo<q.last){q={will:Math.random()<chance,last:0};dodgeMind.set(k,q);if(q.will)dbg('dodge',typeof k==='object'?'extra alien':''+k);}q.last=frameNo;return q.will;} // one decision per missile (or burst of them)
-const dodging=i=>{const q=dodgeMind.get(i);return DODGE_ON&&!!q&&q.will&&frameNo-q.last<30&&frameNo>=q.last;};
+function dodgeWill(k,chance){let q=dodgeMind.get(k);if(!q||frameNo-q.last>=45||frameNo<q.last){q={will:Math.random()<chance,last:0,first:frameNo};dodgeMind.set(k,q);if(q.will)dbg('dodge',typeof k==='object'?'extra alien':''+k);}q.last=frameNo;
+  if(ENEMY_DODGE_F<1&&frameNo-q.first<DODGE_REACTION_SECONDS*60)return false; // v223: reaction time - it has to watch the missile come for a moment
+  return q.will;} // one decision per missile (or burst of them)
+// v223: a red enemy's move delay for a (possibly fractional) number of ticks per move. Whole numbers behave exactly as before (delay = ticks - 1).
+// A fraction is spread by alternating between the two neighboring whole delays so the average is exact.
+const chaseAcc=new Array(10).fill(0);
+function chaseDelay(i,ticks){const t=Math.max(1,ticks),whole=Math.floor(t),frac=t-whole;let n=whole;if(frac>0){chaseAcc[i]+=frac;if(chaseAcc[i]>=1){chaseAcc[i]-=1;n=whole+1;}}return Math.max(0,n-1);}
+const dodging=i=>{const q=dodgeMind.get(i);return DODGE_ON&&!!q&&q.will&&frameNo-q.last<30&&frameNo>=q.last&&!(ENEMY_DODGE_F<1&&frameNo-q.first<DODGE_REACTION_SECONDS*60);}; // v223: not before its reaction time
 function dodgeLook(i,x,y,d){ // once per step, for enemy i
   dodgeHold[i]=false;if(!DODGE_ON||!realGame)return;const [hx,hy]=DODGE_WAY[d],chance=redChasing(i)?huntNow().dodge:WHITE_DODGE,t=missileSeen(i,x,y,hx,hy);
   if(t){dodgeWill(i,chance);return;}
+  if(DODGE_LANE_ONLY&&ENEMY_DODGE_F<1)return; // v223: no waiting for missiles crossing in front
   for(const [mx,my,dx,dy] of missilesNow()){if(dx*hx+dy*hy!==0)continue;const ahead=(mx-x)*hx+(my-y)*hy,side=(x-mx)*dx+(y-my)*dy; // crossing its road
     if(ahead>5&&ahead<17&&side>-9&&side<13&&dodgeWill(i,chance)){dodgeHold[i]=true;return;}}}
 {const H=m.cpu.hooks,pick=H[0x28DC];H[0x28DC]=c=>{const go=pick?pick(c):undefined;if(!DODGE_ON||!realGame)return go; // deciding which way, at every tile
