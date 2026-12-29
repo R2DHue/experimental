@@ -4663,7 +4663,7 @@ let redTurns=0,redHead=null,redCarPrev=null,redHops=[]; // redTurns: the starbug
 const redIdx=()=>{const p=m.ram[0x32]|(m.ram[0x33]<<8),i=(p-0x50)/7;return Number.isInteger(i)&&i>=0&&i<10?i:-1;}; // the enemy record the ROM is running now
 const redIsAlien=()=>(m.ram[0x0D]&0x40)!==0;   // OB_FLAG b6: the record being run is the alien's
 const redChasing=i=>redChase[i]||(RED_LAST_ALWAYS_CHASE>0&&m.ram[0xB1]<=RED_LAST_ALWAYS_CHASE);
-function redReset(){if(typeof dodgeMind!=='undefined'){dodgeMind.clear();dodgeHold.fill(false);}redEver.fill(false);patrolPause.fill(0);patrolWait.fill(0);patrolBack.fill(false);patrolTurned.fill(-1e9);redChase.fill(false);redSeenAt.fill(-1e9);redTurnsAt.fill(0);redHops=[];for(const c of redCrumbs)c.length=0;redWrong.fill(0);redDir.fill(-1);}
+function redReset(){if(typeof dodgeMind!=='undefined'){dodgeMind.clear();dodgeHold.fill(false);dodgeBack.fill(false);}redEver.fill(false);patrolPause.fill(0);patrolWait.fill(0);patrolBack.fill(false);patrolTurned.fill(-1e9);redChase.fill(false);redSeenAt.fill(-1e9);redTurnsAt.fill(0);redHops=[];for(const c of redCrumbs)c.length=0;redWrong.fill(0);redDir.fill(-1);}
 const redEver=new Array(10).fill(false),redFewFor=[0,0]; // v197: who has seen you on this board; for how many steps each player has had only the last few left
 const redKept=[0,0];let redBack=true; // v190: how many of each player's last few were red; true: this board has just come (back) up
 function redKeepTick(){ // the last few, once red, are red again after a lost starbuggy
@@ -4717,7 +4717,7 @@ if(RED_PATROL_ON){const H=m.cpu.hooks;
   // TargTick ($2CF4, a move is due): the move delay - patrol or chase speed, per enemy (the ROM's: 4, or ACTIVE + TARGDLY for the last three)
   H[0x2CF4]=c=>{const i=redIdx();if(i<0)return;const R=m.ram;R[0x0E]=0;
     if(R[0x0C]&0x80){c.a=4;return 0x2D07;}                                          // dying: at the 1980 pace
-    if(dodgeHold[i]&&m.vram[((R[0x10]|(R[0x11]<<8))-0x4000)&1023]!==0x21&&m.vram[(((R[0x10]|(R[0x11]<<8))-0x4000)+((R[0x0C]&0x10)?1:32))&1023]!==0x21){R[0x0F]=2;return 'rts';} // v214: it lets a missile cross in front of it
+    if(dodgeHold[i]&&!redChasing(i)&&m.vram[((R[0x10]|(R[0x11]<<8))-0x4000)&1023]!==0x21&&m.vram[(((R[0x10]|(R[0x11]<<8))-0x4000)+((R[0x0C]&0x10)?1:32))&1023]!==0x21){R[0x0F]=2;return 'rts';} // v214: it lets a missile cross in front of it
     if(redChasing(i)){patrolWait[i]=0;patrolBack[i]=false;c.a=chaseDelay(i,huntNow().ticks);return 0x2D07;} // v223: fractional ticks allowed
     if(dodging(i)){patrolWait[i]=0;patrolBack[i]=false;c.a=Math.max(0,DODGE_DASH_TICKS-1);return 0x2D07;} // v214: a white one runs for it
     // v171: a patrol looks around every 3 ticks and moves when its wait is over - so a missile that hits it while it stands still kills it at once
@@ -4974,7 +4974,8 @@ function humanAhead(x,y,dx,dy,off){ // is the baby on the road just ahead of som
   if(!human)return false;const ax=human.x-x,ay=human.y-y,along=ax*dx+ay*dy,side=Math.abs(ax*dy)+Math.abs(ay*dx);
   return along>0&&along<=(dx?humanLong():humanTall())+4+off+8&&side<(dx?humanTall():humanLong())+5;}
 {const H=m.cpu.hooks,was=H[0x28B0],D=[[0,-1],[0,1],[1,0],[-1,0]]; // about to look ahead at a tile, whoever it is: turn back ($28C1) if a human is there. D: headings up, down, right, left
-  H[0x28B0]=c=>{if(human&&HUMANS_ON){const [dx,dy]=D[(m.ram[0x0C]>>3)&3];
+  H[0x28B0]=c=>{if(!redIsAlien()){const i=redIdx();if(i>=0&&dodgeBack[i]){dodgeBack[i]=false;if(redChasing(i)){dbg('redBack','enemy '+i);return 0x28C1;}}} // v224: a red one turns back rather than wait
+    if(human&&HUMANS_ON){const [dx,dy]=D[(m.ram[0x0C]>>3)&3];
       if(redIsAlien()){if(specPos&&humanAhead(specPos.x-4,specPos.y+4,dx,dy,HUMAN_ALIEN_KEEPS_OFF)){dbg('humanTurns','alien');return 0x28C1;}}
       else{const i=redIdx();if(i>=0){const b=0x50+7*i,a=((m.ram[b+5]|(m.ram[b+6]<<8))-0x4000)&1023,r=a>>5,q=a&31;
         if(humanAhead(dx?q*8:q*8-4,dx?r*8+4:r*8+8,dx,dy,HUMAN_ENEMY_KEEPS_OFF)){dbg('humanTurns','enemy '+i);return 0x28C1;}}}}
@@ -5071,6 +5072,7 @@ const DODGE_DASH_TICKS=6;              // how fast a white one runs for it (as t
 const DODGE_MISSILE_SPEED=2.25*60;     // NOT A SETTING: how fast your missiles fly, game pixels a second
 const DODGE_WAY=[[0,-1],[0,1],[1,0],[-1,0]]; // headings: up, down, right, left
 const dodgeMind=new Map(),dodgeHold=new Array(10).fill(false); // who has noticed a missile: {will: does it react, last: when it last saw it}; who is letting one pass
+const dodgeBack=new Array(10).fill(false); // v224: a RED enemy that saw a missile crossing the road ahead of it turns back at its next tile instead of waiting
 function missilesNow(){const R=m.ram,sg=v=>v===0?0:v<128?-1:1,L=[];if(R[0x31])L.push([228-R[0x22],244-R[0x23],sg(R[0x24]),sg(R[0x25])]); // [x, y, dx, dy] on the board (the 1980 numbers run right to left and bottom to top)
   for(const g of ghosts)if(!g.dead)L.push([228-g.x,244-g.y,-g.dx,-g.dy]);return L;}
 function missileSeen(k,x,y,hx,hy){ // the nearest missile that something at x, y, heading hx, hy, sees coming at it: {far, same (flying the way it is heading: from behind), cross (on the other road)} or null
@@ -5092,7 +5094,7 @@ function dodgeLook(i,x,y,d){ // once per step, for enemy i
   if(t){dodgeWill(i,chance);return;}
   if(DODGE_LANE_ONLY&&ENEMY_DODGE_F<1)return; // v223: no waiting for missiles crossing in front
   for(const [mx,my,dx,dy] of missilesNow()){if(dx*hx+dy*hy!==0)continue;const ahead=(mx-x)*hx+(my-y)*hy,side=(x-mx)*dx+(y-my)*dy; // crossing its road
-    if(ahead>5&&ahead<17&&side>-9&&side<13&&dodgeWill(i,chance)){dodgeHold[i]=true;return;}}}
+    if(ahead>5&&ahead<17&&side>-9&&side<13&&dodgeWill(i,chance)){if(redChasing(i))dodgeBack[i]=true;else dodgeHold[i]=true;return;}}} // v224: reds never stop to wait
 {const H=m.cpu.hooks,pick=H[0x28DC];H[0x28DC]=c=>{const go=pick?pick(c):undefined;if(!DODGE_ON||!realGame)return go; // deciding which way, at every tile
   const alien=redIsAlien(),i=alien?-1:redIdx(),E=m.ram[0x05],d=(m.ram[0x0C]>>3)&3,[hx,hy]=DODGE_WAY[d];let x,y,t,ticks;
   if(alien){if(!specPos||alienHeld())return go;x=specPos.x-4;y=specPos.y+4;t=missileSeen('alien',x,y,hx,hy);if(!t||!dodgeWill('alien',ALIEN_DODGE))return go;ticks=ALIEN_TOP_TICKS_PER_MOVE;}
