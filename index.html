@@ -983,6 +983,108 @@ msg.textContent='Tap to start';msg.onclick=()=>msg.remove();setTimeout(()=>msg.r
 // $1C/$1D player x/y, $22/$23 missile x/y, $24/$25 missile step, $31 missile active, $B1 enemies left.
 // Tile under a game coordinate: col=((255-x)>>3)-2, row=((255-y)>>3)-1. Lanes: rows 3,6..30 and cols 2,5..29.
 const boardUp=()=>m.vram[2*32+5]===0x60;
+
+// ==================== v215: MAZE GRID SIZE (switchable 8x8, 7x7, etc.) ====================
+// Self-contained block with a master switch and URL override (?maze=8, ?maze=7, ?maze=9).
+// Set MAZE_RESIZE_ON = false (or add ?maze=9 to the URL) to fall back to the exact original 9x9 arcade board.
+const MAZE_RESIZE_ON=true;            // master switch: false = exact original 9x9 behavior
+const MAZE_GRID_SIZE_DEFAULT=8;       // buildings per side when MAZE_RESIZE_ON is true (original = 9; valid 4..9)
+const MAZE_FILL_PLAYFIELD=true;       // true = zoom the smaller maze so it fills the full 240x240 playfield
+const MAZE_BUILDINGS=(()=>{           // active buildings per side (4..9)
+  const q=location.search.match(/[?&]maze=(\d+)/);
+  if(q){const n=parseInt(q[1],10);if(n>=4&&n<=9)return n;}
+  return MAZE_RESIZE_ON?Math.max(4,Math.min(9,MAZE_GRID_SIZE_DEFAULT|0)):9;
+})();
+const MAZE_ACTIVE=MAZE_BUILDINGS<9;
+const MAZE_ROADS=MAZE_BUILDINGS+1;                  // roads per side (10 for 9x9, 9 for 8x8, 8 for 7x7)
+const MAZE_MAX_COL=2+3*MAZE_BUILDINGS;              // rightmost road tile column (29 for 9x9, 26 for 8x8)
+const MAZE_MAX_ROW=3+3*MAZE_BUILDINGS;              // bottommost road tile row (30 for 9x9, 27 for 8x8)
+const MAZE_MIN_COORD=(9-MAZE_BUILDINGS)*24;         // smallest hardware sprite X/Y (0 for 9x9, 24 for 8x8)
+const MAZE_FRAME_R=7+24*MAZE_BUILDINGS+10;          // inner right edge of the fuchsia frame (233 for 9x9, 209 for 8x8)
+const MAZE_FRAME_B=23+24*MAZE_BUILDINGS+10;         // inner bottom edge of the fuchsia frame (249 for 9x9, 225 for 8x8)
+const MAZE_PLAYFIELD_PX=24*MAZE_BUILDINGS+24;       // active playfield size in game pixels (240 for 9x9, 216 for 8x8)
+if(MAZE_ACTIVE){
+  const H=m.cpu.hooks;
+  // 1. Maze & border draw ($26C8): draw borders and N x N buildings anchored at top-left (row 2, col 1).
+  H[0x26C8]=()=>{
+    const v=m.vram,maxC=MAZE_MAX_COL,maxR=MAZE_MAX_ROW;
+    for(let c=2;c<=maxC;c++){v[2*32+c]=0x60;v[(maxR+1)*32+c]=0x61;}
+    for(let r=3;r<=maxR;r++){v[r*32+1]=0x62;v[r*32+(maxC+1)]=0x63;}
+    for(let a=0;a<MAZE_BUILDINGS;a++)for(let b=0;b<MAZE_BUILDINGS;b++){
+      const r=4+3*a,c=3+3*b;
+      v[r*32+c]=0xBA;v[r*32+c+1]=0xBB;
+      v[(r+1)*32+c]=0xBC;v[(r+1)*32+c+1]=0xBD;
+    }
+    return 'rts';
+  };
+  // 2. Player X/Y movement clamp ($24CE): clamp to [MAZE_MIN_COORD, $D8] and set Carry on border hit.
+  H[0x24CE]=c=>{
+    if(c.a>=0xFC||c.a<MAZE_MIN_COORD){c.a=MAZE_MIN_COORD;c.p|=1;return 'rts';}
+    if(c.a>=0xD8){c.a=0xD8;c.p|=1;return 'rts';}
+    c.p&=~1;return 'rts';
+  };
+  // 3. Missile X/Y border check ($24DF): spend missile past the smaller board's edges.
+  H[0x24DF]=c=>{
+    if(c.a>=0xFC||c.a<Math.max(0,MAZE_MIN_COORD-2)||c.a>=0xDA){
+      m.ram[0x00]=c.a;m.ram[0x1A]|=0xF0;m.ram[0x31]=0;return 'rts';
+    }
+    return 'rts';
+  };
+  // 4. Corner auto-turn ($2054): check right/bottom road against MAZE_MIN_COORD instead of 0.
+  H[0x2054]=c=>{
+    const bit=(Math.random()<0.5)?0:1;
+    const atR=m.ram[0x1C]===MAZE_MIN_COORD,atB=m.ram[0x1D]===MAZE_MIN_COORD;
+    const tbl=atR?(atB?0x27B1:0x27AF):(atB?0x27AB:0x27AD);
+    c.x=bit;c.a=prog[tbl-0x1800+bit];
+    return 0x207E;
+  };
+  // 5. Player spawn & respawn ($1994, right after STA $1C): start near bottom-right of the N x N board.
+  H[0x1994]=()=>{m.ram[0x1D]=MAZE_MIN_COORD;m.ram[0x1C]=MAZE_MIN_COORD+8;};
+  // 6. Wave enemy spawn ($2C85, right after the 10-enemy table is built): keep all 10 enemies on valid roads.
+  H[0x2C85]=()=>{
+    const cols=[];for(let i=0;i<MAZE_ROADS;i++)cols.push(2+3*i);
+    const mid=(cols.length-1)/2;
+    const ordered=[...cols].sort((a,b)=>Math.abs(cols.indexOf(a)-mid)-Math.abs(cols.indexOf(b)-mid));
+    for(let k=0;k<10;k++){
+      const row=k<ordered.length?3:6;
+      const col=ordered[k%ordered.length];
+      const addr=0x4000+row*32+col,b=0x50+7*k;
+      m.ram[b+5]=addr&0xFF;m.ram[b+6]=(addr>>8)&0xFF;
+    }
+  };
+  // 7. Spectar nest random building picker ($2ED9): return 0..(MAZE_BUILDINGS - 1).
+  H[0x2ED9]=c=>{c.a=Math.floor(Math.random()*MAZE_BUILDINGS);return 'rts';};
+}
+const mazeBaseBuf=document.createElement('canvas');mazeBaseBuf.width=240;mazeBaseBuf.height=256;
+const mazeBaseG=mazeBaseBuf.getContext('2d');
+const mazeFxBuf=document.createElement('canvas'),mazeFxG=mazeFxBuf.getContext('2d');
+function mazeZoomApply(){ // scale the active N x N playfield (y = 16..16+W) to fill the 240x240 playfield; header stays 1:1
+  if(!MAZE_ACTIVE||!MAZE_FILL_PLAYFIELD||!boardUp())return;
+  const W=MAZE_PLAYFIELD_PX;
+  // Base pixel canvas (#c)
+  mazeBaseG.clearRect(0,0,240,256);mazeBaseG.drawImage(cv,0,0);
+  ctx.save();ctx.imageSmoothingEnabled=false;
+  ctx.clearRect(0,16,240,240);ctx.drawImage(mazeBaseBuf,0,16,W,W,0,16,240,240);
+  ctx.restore();
+  // Hi-res vector/sprite overlay (#fx)
+  if(mazeFxBuf.width!==fxc.width||mazeFxBuf.height!==fxc.height){mazeFxBuf.width=fxc.width;mazeFxBuf.height=fxc.height;}
+  mazeFxG.setTransform(1,0,0,1,0,0);mazeFxG.clearRect(0,0,fxc.width,fxc.height);mazeFxG.drawImage(fxc,0,0);
+  fx.save();fx.setTransform(1,0,0,1,0,0);fx.imageSmoothingEnabled=true;fx.imageSmoothingQuality='high';
+  fx.clearRect(0,16*FXS,240*FXS,240*FXS);
+  fx.drawImage(mazeFxBuf,0,16*FXS,W*FXS,W*FXS,0,16*FXS,240*FXS,240*FXS);
+  fx.restore();
+  // Smooth hyperspace warp canvas (#cw), if visible
+  if(cwOn&&cwv&&cwx){
+    if(mazeFxBuf.width!==cwv.width||mazeFxBuf.height!==cwv.height){mazeFxBuf.width=cwv.width;mazeFxBuf.height=cwv.height;}
+    mazeFxG.setTransform(1,0,0,1,0,0);mazeFxG.clearRect(0,0,cwv.width,cwv.height);mazeFxG.drawImage(cwv,0,0);
+    const s=cwv.width/240;
+    cwx.save();cwx.setTransform(1,0,0,1,0,0);cwx.imageSmoothingEnabled=true;cwx.imageSmoothingQuality='high';
+    cwx.clearRect(0,16*s,240*s,240*s);
+    cwx.drawImage(mazeFxBuf,0,16*s,W*s,W*s,0,16*s,240*s,240*s);
+    cwx.restore();
+  }
+}
+// ==================== END MAZE GRID SIZE ====================
 const alive=()=>boardUp()&&(m.mol&15)<8;
 const isEnemy=t=>t<0x20; // $00-$07 moving up, $08-$0F down, $10-$17 right, $18-$1F left
 const scr=(x,y)=>[228-x,244-y]; // game coords -> center of sprite on the 240x256 canvas
@@ -1025,7 +1127,7 @@ let ghosts=[],pend=null,prevAct=0,lastMx=0,lastMy=0,gSpeed=2.25,carV=1,headX=0,h
 function moveGhost(g){ // advance one extra missile; returns false when it is spent (hit something / left the board)
   g.acc+=gSpeed;
   while(g.acc>=1){g.acc-=1;g.x+=g.dx;g.y+=g.dy;g.trav++;
-    if(g.x<0||g.x>0xd9||g.y<0||g.y>0xd9)return false; // the top lane is at y=0xd8 (the old limit, 0xd7, threw every extra missile away there)
+    if(g.x<MAZE_MIN_COORD||g.x>0xd9||g.y<MAZE_MIN_COORD||g.y>0xd9)return false; // the top lane is at y=0xd8 (the old limit, 0xd7, threw every extra missile away there)
     if(g.trav<4)continue;
     if(extras.length&&extraHit(228-g.x,244-g.y,g.dx,g.dy)){g.dead=true;return false;} // v179: EXTRA ALIENS
     const col=((255-g.x)>>3)-2,row=((255-g.y)>>3)-1;if(row<0||row>31||col<0||col>31)return false;
@@ -1072,12 +1174,12 @@ function ghostStep(){ // returns 1 when the game fires, 2 when an extra missile 
 // ---------- Hyperspace ----------
 const CD_FRAMES=15*60;let cd=0,frozen=null,runLive=false;const hyBtn=document.getElementById('hyper'),hyT=document.getElementById('hyt'); // v145 runLive: a starbuggy was in play on the last step
 function pickSpot(){
-  const en=[];for(let r=3;r<31;r++)for(let c=2;c<30;c++){const t=m.vram[r*32+c];if(isEnemy(t)||t===0x21)en.push([c,r]);}
+  const en=[];for(let r=3;r<=MAZE_MAX_ROW;r++)for(let c=2;c<=MAZE_MAX_COL;c++){const t=m.vram[r*32+c];if(isEnemy(t)||t===0x21)en.push([c,r]);}
   for(const z of extras)en.push([Math.round((z.x+4)/8),Math.round((z.y-4)/8)]); // v179
   const px=((255-m.ram[0x1c])>>3)-2,py=((255-m.ram[0x1d])>>3)-1;
   let gx=0,gy=0;for(const [c,r] of en){gx+=c;gy+=r;}if(en.length){gx/=en.length;gy/=en.length;}
   const cands=[];
-  for(let r=3;r<=30;r+=3)for(let c=2;c<=29;c+=3){
+  for(let r=3;r<=MAZE_MAX_ROW;r+=3)for(let c=2;c<=MAZE_MAX_COL;c+=3){
     if(m.vram[r*32+c]!==0x20)continue; // must be open blue lane, never a building
     let md=99;for(const [ec,er] of en)md=Math.min(md,Math.abs(ec-c)+Math.abs(er-r));
     // also keep clear of enemies in the same lane heading this way
@@ -2402,7 +2504,7 @@ function drawPointsUp(){ // with the overlay at board pixels
   const fx=pointsLayer(pointsUp.length>0);if(!fx)return;fx.save(); // v194: on their own layerfx.textAlign='left';fx.textBaseline='middle';fx.lineJoin='round';
   for(const q of pointsUp){const ms=animT-q.t0,F=q.f,H=POINTS_SIZE,C=POINTS_COLORS,font=h=>`900 ${h}px "Helvetica Neue",Arial,sans-serif`;
     if(!q.w){fx.font=font(100);q.w=[...q.v].map(c=>fx.measureText(c).width/100);q.W=q.w.reduce((a,b)=>a+b,0);} // the digits' widths, for a height of 1
-    const x0=POINTS_PAST_THE_EDGE>0?q.x:Math.min(232-q.W*H/2,Math.max(8+q.W*H/2,q.x)),y0=Math.min(246,Math.max(30,q.y)),at=t=>flyPos(x0,y0,F,t);
+    const x0=POINTS_PAST_THE_EDGE>0?q.x:Math.min((MAZE_FRAME_R-1)-q.W*H/2,Math.max(8+q.W*H/2,q.x)),y0=Math.min(MAZE_FRAME_B-3,Math.max(30,q.y)),at=t=>flyPos(x0,y0,F,t);
     const one=(x,y,h,late,a,glow)=>{fx.globalAlpha=a;fx.font=font(h);let cx=x-q.W*h/2;
       for(let i=0;i<q.v.length;i++){const k=Math.floor((ms-late-i*POINTS_DIGIT_DELAY_MS)/Math.max(1,POINTS_COLOR_MS)),col=C[k<=0?0:k%C.length];
         fx.shadowBlur=0;fx.lineWidth=h*0.22;fx.strokeStyle='rgba(0,0,0,0.85)';fx.strokeText(q.v[i],cx,y);
@@ -3099,7 +3201,7 @@ let bonusLen=0;
 // to 1/(1 - 1/sqrt2) = 3.41 px clears it. boundary.png's own proportions give 3.36 (0.02 px: touching); FRAME.RI is 3.0, which leaves
 // 0.17 game px (about 1 screen pixel) between a sprite's corner and the frame (2.5 would leave 0.38, with a squarer look).
 // The fixed numbers belong together with frameHideRom (x 7 and 232, y 23 and 248) and BORDER: change them only as a set.
-const FRAME={L:7,T:23,R:233,B:249,W:1.28,RI:3.0,RGB:[241,5,255]}; // inner edges, stroke width, inner corner radius (game px), color
+const FRAME={L:7,T:23,R:MAZE_FRAME_R,B:MAZE_FRAME_B,W:1.28,RI:3.0,RGB:[241,5,255]}; // inner edges, stroke width, inner corner radius (game px), color
 const FRAME_ON=true; // false: the game's own cyan line (and the player explosion's gaps are then not shown)
 const BORDER={L:FRAME.L-FRAME.W/2,T:FRAME.T-FRAME.W/2,R:FRAME.R+FRAME.W/2,B:FRAME.B+FRAME.W/2,RC:FRAME.RI+FRAME.W/2}; // the frame's center line (the path the gaps are on)
 // where a dot flying from (cx,cy) in direction (c,s) crosses the frame's center line: [distance, x, y, angle of the frame there]
@@ -3119,8 +3221,9 @@ function frameBuild(){frameC.width=240*FXS;frameC.height=256*FXS;const g=frameG;
   playerExplosionFrameRebuilt();} // a whole frame again: any gaps still due are cut afresh
 function frameHideRom(img){ // the game's cyan line around the maze is left out of its picture (the fuchsia frame replaces it)
   if(!FRAME_ON||!boardUp())return;const line=(0xff000000|(m.palette[5][2]<<16)|(m.palette[5][1]<<8)|m.palette[5][0])>>>0,bg=0xff000000|(m.palette[7][2]<<16)|(m.palette[7][1]<<8)|m.palette[7][0];
-  for(let x=7;x<=232;x++)for(const y of [23,248]){const j=y*256+x+8;if(img[j]>>>0===line)img[j]=bg;}
-  for(let y=23;y<=248;y++)for(const x of [7,232]){const j=y*256+x+8;if(img[j]>>>0===line)img[j]=bg;}}
+  const rx=MAZE_FRAME_R-1,by=MAZE_FRAME_B-1;
+  for(let x=7;x<=rx;x++)for(const y of [23,by]){const j=y*256+x+8;if(img[j]>>>0===line)img[j]=bg;}
+  for(let y=23;y<=by;y++)for(const x of [7,rx]){const j=y*256+x+8;if(img[j]>>>0===line)img[j]=bg;}}
 function drawFrame(){ // on the overlay, under everything else; gaps the player explosion has due are cut first
   if(!FRAME_ON||!boardUp())return;if(frameFXS!==FXS||(frameCut&&!playerExplosionCutsFrame()))frameBuild();
   frameCut+=playerExplosionCutFrameGaps(frameG,FXS);
@@ -4101,7 +4204,7 @@ function pillRunStart(){ // a starbuggy starts on a board: a fresh run, nothing 
 function pillSpot(){ // a random open-road spot: on a lane's center line, away from the starbuggy, the mines and the enemies
   const [cx,cy]=mineCarCenter(),en=mineEnemies().map(e=>[e.x+4,e.y+4]),v=m.vram,c0=[];
   if(specOut&&specOut()&&specPos)en.push([specPos.x-4,specPos.y+4]);
-  for(let r=3;r<=30;r++)for(let c=2;c<=29;c++){
+  for(let r=3;r<=MAZE_MAX_ROW;r++)for(let c=2;c<=MAZE_MAX_COL;c++){
     if(r%3!==0&&c%3!==2)continue;            // lanes: every third row and every third column (the crossings and the road between them)
     if(v[r*32+c]!==0x20)continue;            // open road only - never a building, an enemy or the Spectar
     const x=8*c-4,y=8*r+4;                   // its center, where the starbuggy's center would be
@@ -4162,10 +4265,10 @@ function drawPill(){ // with the overlay at 1:1 canvas pixels, on the road (unde
   fx.drawImage(pillImg,(f%PILL_COLS)*PILL_CELL,Math.floor(f/PILL_COLS)*PILL_CELL,PILL_CELL,PILL_CELL,X-D/2,Y-D/2,D,D);fx.restore();}
 function drawPillPoints(){ // v158: with the overlay at board pixels - the points for a pill, each digit running through its colors in turn
   if(!pillPts)return;const ms=animT-pillPts.t0,F=pillPts.f,T=F?F.tArrive-pillPts.t0:PILL_POINTS_SHOW_SECONDS*1000;if(ms>T){pillPts=null;return;}
-  const x0=Math.min(232,Math.max(8,pillPts.x)),y0=Math.min(246,Math.max(30,pillPts.y)),[x,y,fs]=flyPos(x0,y0,F,ms); // v165: then up to the score
+  const x0=Math.min(MAZE_FRAME_R-1,Math.max(8,pillPts.x)),y0=Math.min(MAZE_FRAME_B-3,Math.max(30,pillPts.y)),[x,y,fs]=flyPos(x0,y0,F,ms); // v165: then up to the score
   const str=String(pillPts.v),pop=Math.min(1,ms/120),h=PILL_POINTS_SIZE*(0.6+0.4*pop)*fs,fade=F?1:Math.max(0,Math.min(1,(T-ms)/300)),C=PILL_POINTS_COLORS,n=C.length;
   fx.save();fx.globalAlpha=fade;fx.font=`900 ${h}px "Helvetica Neue",Arial,sans-serif`;fx.textAlign='left';fx.textBaseline='middle';fx.lineJoin='round';
-  const W=fx.measureText(str).width;let cx=F&&ms>F.hold?x-W/2:Math.min(232-W,Math.max(8,x-W/2)); // kept whole on the board, even taken at its edge (until it flies)
+  const W=fx.measureText(str).width;let cx=F&&ms>F.hold?x-W/2:Math.min((MAZE_FRAME_R-1)-W,Math.max(8,x-W/2)); // kept whole on the board, even taken at its edge (until it flies)
   for(let i=0;i<str.length;i++){const ch=str[i],w=fx.measureText(ch).width,k=Math.floor((ms-i*PILL_POINTS_DIGIT_DELAY_MS)/PILL_POINTS_COLOR_MS),col=C[Math.max(0,Math.min(n-1,k))];
     fx.lineWidth=h*0.22;fx.strokeStyle='rgba(0,0,0,0.85)';fx.shadowBlur=0;fx.strokeText(ch,cx,y);
     fx.fillStyle=col;fx.shadowColor=col;fx.shadowBlur=h*0.5;fx.fillText(ch,cx,y);cx+=w;}
@@ -4352,7 +4455,7 @@ function alienTick(){ // once per game step while the board is not held still
 function drawAlienBonus(){ // with the overlay at board pixels
   if(!alienBonus)return;const t=(animT-alienBonus.t0)/1000,F=alienBonus.f,T=F?(F.tArrive-alienBonus.t0)/1000:ALIEN_BONUS_SHOW_SECONDS;if(t>T){alienBonus=null;return;}
   const k=alienBonus.k,pop=Math.min(1,t/0.12),fade=F?1:Math.min(1,(ALIEN_BONUS_SHOW_SECONDS-t)/0.3);
-  const [x,y,fs]=flyPos(Math.min(232,Math.max(8,alienBonus.x)),Math.min(246,Math.max(30,alienBonus.y)),F,t*1000); // v165: then up to the score
+  const [x,y,fs]=flyPos(Math.min(MAZE_FRAME_R-1,Math.max(8,alienBonus.x)),Math.min(MAZE_FRAME_B-3,Math.max(30,alienBonus.y)),F,t*1000); // v165: then up to the score
   const sc=(0.6+0.4*pop+0.08*Math.sin(Math.min(1,t/0.35)*Math.PI))*fs,h=(ALIEN_BONUS_SIZES[k]||9)*sc;
   fx.save();fx.globalAlpha=Math.max(0,fade);fx.font=`900 ${h}px "Helvetica Neue",Arial,sans-serif`;fx.textAlign='center';fx.textBaseline='middle';
   fx.lineJoin='round';fx.lineWidth=h*0.22;fx.strokeStyle='rgba(0,0,0,0.85)';fx.strokeText(String(alienBonus.v),x,y);
@@ -4479,7 +4582,7 @@ function patrolPick(i,r,c,d,E){ // v165: which way a patrol goes from here. E: t
   for(let j=0;j<10;j++){if(j===i)continue;const b=0x50+7*j;if(m.ram[b+2]&0xA0)continue;others.add(((m.ram[b+5]|(m.ram[b+6]<<8))-0x4000)&1023);}
   let best=null,bs=-1;
   for(const [nd,go] of opts){const [dr,dc]=PATROL_STEP[nd];let age=0,n=0,busy=false;
-    for(let k=1;k<=4;k++){const rr=r+dr*k,cc=c+dc*k;if(rr<3||rr>30||cc<2||cc>29)break;const a=rr*32+cc;
+    for(let k=1;k<=4;k++){const rr=r+dr*k,cc=c+dc*k;if(rr<3||rr>MAZE_MAX_ROW||cc<2||cc>MAZE_MAX_COL)break;const a=rr*32+cc;
       age+=Math.min(cap,frameNo-patrolSeen[a]);n++;if(others.has(a)||others.has(a-1)||others.has(a-32))busy=true;}
     let sc=(n?age/n/cap:0)*(1-PATROL_CHANCE)+Math.random()*PATROL_CHANCE;if(busy)sc*=PATROL_AVOID_OTHERS;
     if(sc>bs){bs=sc;best=go;}}
@@ -4774,7 +4877,7 @@ function humanSpot(from){ // (from: the baby moving to another road: straight up
   // open road on one of the ten horizontal roads, away from the starbuggy, the enemies, the aliens and the mines
   const [cx,cy]=mineCarCenter(),near=mineEnemies().map(e=>[e.x+4,e.y+4]),v=m.vram,L=[];if(specOut()&&specPos)near.push([specPos.x-4,specPos.y+4]);
   for(const z of extras)near.push([z.x,z.y]);for(const q of mines)near.push([q.x,q.y]);if(pill)near.push([pill.x,pill.y]);
-  for(let j=0;j<10;j++)for(let c=4;c<=27;c++){const x=8*c-4,y=28+24*j,a=(3+3*j)*32+c;if(v[a]!==0x20||v[a-1]!==0x20||v[a+1]!==0x20)continue;
+  for(let j=0;j<MAZE_ROADS;j++)for(let c=4;c<=MAZE_MAX_COL-2;c++){const x=8*c-4,y=28+24*j,a=(3+3*j)*32+c;if(v[a]!==0x20||v[a-1]!==0x20||v[a+1]!==0x20)continue;
     if(Math.hypot(x-cx,y-cy)<HUMAN_MIN_DISTANCE||near.some(([ex,ey])=>Math.hypot(ex-x,ey-y)<32))continue;L.push([x,y]);}
   if(from){const K=L.filter(q=>q[1]!==from.y&&Math.abs(q[0]-from.x)<12);return K.length?K[Math.floor(Math.random()*K.length)]:null;}
   return L.length?L[Math.floor(Math.random()*L.length)]:null;}
@@ -4795,7 +4898,7 @@ function humanTick(){ // once per game step while the board is not held still
   if(Math.floor(h.t)===Math.floor(t0)){h.x+=h.dir*BABY_PIXEL*(babySlid(h.t)-babySlid(t0));return;}
   h.x+=h.dir*BABY_PIXEL*(BABY_STRIDE-babySlid(t0));h.t=Math.floor(h.t); // the end of a step
   const ahead=o=>{const d=(o.x-h.x)*h.dir;return Math.abs(o.y-h.y)<10&&d>0&&d<humanLong()+14;}; // on this way, or back?
-  if(h.x+h.dir*(humanLong()+4)<8||h.x+h.dir*(humanLong()+4)>232||mines.some(ahead)||Math.random()<HUMAN_TURN_BACK_CHANCE)h.dir=-h.dir;}
+  if(h.x+h.dir*(humanLong()+4)<8||h.x+h.dir*(humanLong()+4)>MAZE_FRAME_R-1||mines.some(ahead)||Math.random()<HUMAN_TURN_BACK_CHANCE)h.dir=-h.dir;}
 function humanAhead(x,y,dx,dy,off){ // is the baby on the road just ahead of something at x, y that is heading dx, dy?
   if(!human)return false;const ax=human.x-x,ay=human.y-y,along=ax*dx+ay*dy,side=Math.abs(ax*dy)+Math.abs(ay*dx);
   return along>0&&along<=(dx?humanLong():humanTall())+4+off+8&&side<(dx?humanTall():humanLong())+5;}
@@ -4850,7 +4953,7 @@ const BOBBLE_COLORS={back:LOOK.bobble,rim:'#FFFFFF',blanket:'#8FD0F5',blanketLig
 let bobble=null;                           // {t0}
 function bobbleRescue(){bobble={t0:animT};if(BOBBLE_FREEZE_SECONDS>0&&!frozen)frozen={type:'hold',f:0,dur:Math.round(BOBBLE_FREEZE_SECONDS*60)};}
 function bobblePlace(){const [cx,cy]=mineCarCenter(),R=BOBBLE_SIZE/2,far=R+BOBBLE_POINT+5,up=cy-far-R>20; // above the starbuggy, or below it near the top of the board
-  return {cx,cy,R,x:Math.max(R+7,Math.min(233-R,cx)),y:up?cy-far:cy+far};}
+  return {cx,cy,R,x:Math.max(R+7,Math.min(MAZE_FRAME_R-R,cx)),y:up?cy-far:cy+far};}
 function bobbleBaby(g,arms){ // a circle of radius 1 around 0,0 to draw in: our own swaddled baby, asleep
   const C=BOBBLE_COLORS,line=(w,c)=>{g.lineWidth=w;g.strokeStyle=c;g.stroke();},arc=(x,y,q,a,b)=>{g.beginPath();g.arc(x,y,q,a,b);};
   g.lineCap='round';g.lineJoin='round';
@@ -4955,13 +5058,13 @@ const extraDirs=[[-1,0],[1,0],[0,-1],[0,1]],extraLaneX=i=>12+24*i,extraLaneY=j=>
 function extraRunStart(){extraSince=1e9;extraUsual=false;extras=[];extraEggs=[];extraClock=0;extraNext=-1;extraN=0;} // a starbuggy starts on a board
 function extraEgg(){ // pick a building and let it stir
   const [cx,cy]=mineCarCenter(),spots=[],busy=nestAt();
-  for(let a=0;a<9;a++)for(let b=0;b<9;b++){const i=(4+3*a)*32+3+3*b,x=20+24*b,y=extraLaneY(a);if(i===busy||m.vram[i]<0x80||extraEggs.some(e=>e.i===i)||Math.hypot(x-cx,y-cy)<EXTRA_MIN_DISTANCE)continue;spots.push({i,x,y});}
+  for(let a=0;a<MAZE_BUILDINGS;a++)for(let b=0;b<MAZE_BUILDINGS;b++){const i=(4+3*a)*32+3+3*b,x=20+24*b,y=extraLaneY(a);if(i===busy||m.vram[i]<0x80||extraEggs.some(e=>e.i===i)||Math.hypot(x-cx,y-cy)<EXTRA_MIN_DISTANCE)continue;spots.push({i,x,y});}
   if(!spots.length)return false;const e=spots[Math.floor(Math.random()*spots.length)];
   extraEggs.push({...e,left:Math.round(EXTRA_HATCH_SECONDS*60),t0:animT});extraN++;
   if(au.has('announce')&&!(annV&&au.playing(annV))&&realGame)annV=au.sample('announce','warn',-ANNOUNCE_SKIP_S);
   dbg('extraEgg',extraN+' at '+e.x+','+e.y);return true;}
 function extraTurn(z,i,j){ // at the crossing of roads i and j: which way now?
-  const open=[0,1,2,3].filter(d=>{const [dx,dy]=extraDirs[d];return i+dx>=0&&i+dx<10&&j+dy>=0&&j+dy<10;}),on=open.filter(d=>d!==(z.dir^1));let c=on.length?on:open;
+  const open=[0,1,2,3].filter(d=>{const [dx,dy]=extraDirs[d];return i+dx>=0&&i+dx<MAZE_ROADS&&j+dy>=0&&j+dy<MAZE_ROADS;}),on=open.filter(d=>d!==(z.dir^1));let c=on.length?on:open;
   if(DODGE_ON&&ALIEN_DODGE>0){const [hx,hy]=extraDirs[z.dir],t=missileSeen(z,z.x,z.y,hx,hy); // v214: a missile coming: into the side road, if there is one
     if(t&&dodgeWill(z,ALIEN_DODGE)){const w=c.filter(d=>(extraDirs[d][0]*hx+extraDirs[d][1]*hy===0)!==t.cross);if(w.length){z.dir=w[Math.floor(Math.random()*w.length)];return;}}}
   const free=c.filter(d=>!extras.some(o=>o!==z&&Math.abs(o.x-z.x-extraDirs[d][0]*14)<11&&Math.abs(o.y-z.y-extraDirs[d][1]*14)<11));if(free.length)c=free; // not into the back of another
@@ -4978,8 +5081,8 @@ function extraMove(z){ // one step of the game (1/60 s)
   while(go>1e-6){const [dx,dy]=extraDirs[z.dir],along=dx?z.x-12:z.y-28,s=dx||dy,n=s>0?Math.floor(along/24+1e-6)+1:Math.ceil(along/24-1e-6)-1,room=Math.abs(n*24-along); // to the next crossing ahead
     if(go<room-1e-4){z.x+=dx*go;z.y+=dy*go;break;} // v182: as good as there counts as there. At 6 ticks a move he takes exactly 27 steps from crossing to crossing, and a rounding error
     //   of a millionth of a millionth of a pixel made him miss the turn - and the next, and the next, off the board and away
-    const i=Math.max(0,Math.min(9,Math.round((z.x+dx*room-12)/24))),j=Math.max(0,Math.min(9,Math.round((z.y+dy*room-28)/24)));z.x=extraLaneX(i);z.y=extraLaneY(j);go-=room;extraTurn(z,i,j);}} // exactly on the crossing, and never one that is not on the board
-const extraSane=z=>z.x>=11&&z.x<=229&&z.y>=27&&z.y<=245&&z.dir>=0&&z.dir<=3; // false (NaN included): not a place an alien can be
+    const i=Math.max(0,Math.min(MAZE_BUILDINGS,Math.round((z.x+dx*room-12)/24))),j=Math.max(0,Math.min(MAZE_BUILDINGS,Math.round((z.y+dy*room-28)/24)));z.x=extraLaneX(i);z.y=extraLaneY(j);go-=room;extraTurn(z,i,j);}} // exactly on the crossing, and never one that is not on the board
+const extraSane=z=>z.x>=11&&z.x<=12+24*MAZE_BUILDINGS+1&&z.y>=27&&z.y<=28+24*MAZE_BUILDINGS+1&&z.dir>=0&&z.dir<=3; // false (NaN included): not a place an alien can be
 function extraTick(){ // once per game step while the board is not held still
   if(!EXTRA_ALIENS_ON)return;
   if(!started||!realGame||!alive()||!boardUp()||m.ram[0xc1]===0){if(!boardUp()||!alive()){extraRunStart();levelPlay=0;}return;} // v182: the clock too, or it ticked once more on the next starbuggy's first frame
@@ -5604,7 +5707,7 @@ function loopBody(t){sndDbgUpdate(t);acc+=Math.min(100,t-last);last=t;
   hitFlashShow();
   if(deathScreen){updHyperUI();mineUI();requestAnimationFrame(loop);return;} // the car's death: the picture stays as the explosion left it until the next screen
   m.render(buf);frameHideRom(buf);{const wf=warpFrameNow();if(wf>=0){rippleWarp(buf,wbuf,wf);ctx.putImageData(wid,-8,0);cwShow(WARP_SMOOTH&&smoothWarp(buf));}else{ctx.putImageData(id,-8,0);cwShow(false);}} // v140: + the smooth warp on #cw
-  try{drawFx();drawShatters();drawEnemyBooms();drawBlink();playerExplosionDraw();}catch(e){console.error(e);} // a fault while painting the overlay must never stop the game itself
+  try{drawFx();drawShatters();drawEnemyBooms();drawBlink();playerExplosionDraw();mazeZoomApply();}catch(e){console.error(e);} // a fault while painting the overlay must never stop the game itself
   updHyperUI();mineUI();requestAnimationFrame(loop);}
 requestAnimationFrame(loop);
 const I=m.inp;
