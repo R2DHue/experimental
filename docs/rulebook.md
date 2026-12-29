@@ -1,0 +1,114 @@
+# StarBuggy Behavior Rulebook (Plain-English Design Spec)
+
+This document specifies how StarBuggy behaves in plain English with concrete numbers. The new JavaScript engine (`engine/`) is written strictly against this rulebook—never by translating or porting 6502 assembly or ROM tables. It is also the blueprint for future native ports (Godot + Rust, Swift, or Kotlin).
+
+---
+
+## 1. Simulation Clock & Determinism (Phase 1 — Complete)
+
+- **Fixed update rate:** `60 Hz` (`dt = 1 / 60` seconds per simulation step).
+- **Accumulator loop:** Real frame delta time is clamped to at most `0.10` seconds (6 steps max per frame) to prevent spiral-of-death stalls on backgrounded tabs or slow frames.
+- **Render interpolation:** The renderer interpolates moving object positions between the previous simulation state and the current simulation state using `alpha = accumulator / dt`, giving smooth motion on 120 Hz iPad Pro displays while keeping simulation speed identical on every refresh rate.
+- **Determinism:** The simulation layer (`engine/sim/`) is pure data transformation: `step(state, input, dt)`. It uses no DOM, no canvas, no audio, no `Date`/`performance`, and no `Math.random()`. All randomness comes from a 32-bit seeded PRNG (`state.rng`) stored inside the plain-data JSON-serializable state object. Given the same initial seed and the same sequence of per-tick input records, the simulation produces the exact same final state on every run and every platform.
+
+---
+
+## 2. Coordinate System & Maze Geometry (Phase 1 — Complete)
+
+All simulation coordinates are in **game units**, independent of screen pixels or device pixel ratio.
+
+- **Grid size (`N`):** The maze has `N × N` square buildings and `(N + 1)` horizontal roads and `(N + 1)` vertical roads.
+  - Default `N = 8` (8×8 buildings, 9×9 roads).
+  - Supports any integer `N >= 2` (selectable via `?maze=N`, e.g., `?maze=8` or `?maze=9`).
+- **Standard dimensions (in game units):**
+  - `BLOCK_PITCH = 24.0` — center-to-center distance between adjacent parallel roads.
+  - `BUILDING_SIZE = 16.0` — width and height of each square building.
+  - `ROAD_WIDTH = 8.0` — clear gap between adjacent buildings (`24 - 16 = 8`).
+  - `BORDER_PAD = 5.0` — symmetric distance from each outermost road centerline to the inner edge of the playfield border frame.
+  - `HEADER_HEIGHT = 16.0` — scoreboard band reserved above the playfield frame.
+  - `OUTER_MARGIN = 4.0` — black margin around the playfield frame.
+- **Derived playfield geometry:**
+  - Inner playfield square size: `INNER_SIZE = N * BLOCK_PITCH + 2 * BORDER_PAD = 24 * N + 10`.
+    - For `N = 8`: `202 × 202` game units.
+    - For `N = 9`: `226 × 226` game units.
+  - Road centerlines (maze-local, relative to inner playfield top-left `(0, 0)`):
+    - Vertical road `i` (`i = 0 .. N`): `x = BORDER_PAD + i * BLOCK_PITCH = 5 + 24 * i`.
+    - Horizontal road `j` (`j = 0 .. N`): `y = BORDER_PAD + j * BLOCK_PITCH = 5 + 24 * j`.
+  - Building `(col, row)` (`0 <= col < N`, `0 <= row < N`):
+    - Center: `(BORDER_PAD + col * 24 + 12, BORDER_PAD + row * 24 + 12)`.
+    - Top-left: `(BORDER_PAD + col * 24 + 4, BORDER_PAD + row * 24 + 4)`, size `16 × 16`.
+  - Total world bounds (including header & outer margin):
+    - `WORLD_W = INNER_SIZE + 2 * OUTER_MARGIN`
+    - `WORLD_H = HEADER_HEIGHT + INNER_SIZE + 2 * OUTER_MARGIN`
+- **Playfield border frame:**
+  - Rounded rectangle tracing the inner playfield boundary, stroke width `1.28` game units, inner corner radius `3.0` game units, fuchsia color `rgb(241, 5, 255)`.
+- **Color Looks (`?look=blue|black|night`, default `blue`):**
+  - `blue`: road `rgb(0, 0, 255)`, building `rgb(255, 255, 0)`.
+  - `black`: road `rgb(0, 0, 0)`, building `rgb(228, 174, 20)`.
+  - `night`: road `rgb(0, 0, 0)`, building `rgb(52, 72, 190)`.
+
+---
+
+## 3. StarBuggy Driving Rules (Phase 1 — Complete)
+
+### Measured Baseline (from running v217 in headless Chromium)
+- Straight horizontal driving: `75.15` game units/sec (`121.0` units over `1.613 s`).
+- Straight vertical driving: `75.59` game units/sec (`121.8` units over `1.618 s`).
+- Road pitch: `24.0` game units -> cruise speed is `75.0` game units/sec = `3.125` blocks/sec = `1.25` game units per 60 Hz step.
+
+### Rules
+1. **Drawn size:** `9.4 × 9.4` game units, centered on the car's `(x, y)` position.
+2. **Spawn position:** Bottom-right area of the maze on the bottommost horizontal road (`y = BORDER_PAD + N * 24`), just left of the bottom-right corner (`x = BORDER_PAD + N * 24 - 8`), facing `left`, ready to drive.
+3. **Strictly 4-way movement:** Direction is one of `up`, `down`, `left`, `right`. Diagonal travel is never allowed; the car always travels along a road centerline.
+4. **Cruise speed:** `75.0` game units/sec along the active road axis. Once moving, the StarBuggy continues driving automatically in its facing direction (classic arcade momentum) even if the player releases the stick, unless stopped by the brake or a perpendicular border wall.
+5. **Buffered intersection turning:**
+   - Pressing a perpendicular direction while between intersections stores it as `wantDir` (a buffered turn).
+   - When the car's movement step reaches or crosses an intersection—or when the car is already within `TURN_WINDOW = 4.0` game units of an intersection centerline—the car snaps cleanly onto that perpendicular road centerline, switches `dir = wantDir`, carries over any remaining step distance onto the new road, and clears `wantDir`.
+   - Pressing a turn that would drive immediately into an outer border wall (e.g., pressing `up` while on road `j = 0`) is ignored rather than stopping the car.
+6. **Outer walls & corner auto-turning (no wrap):**
+   - The playfield never wraps around. Car coordinates are clamped to `[BORDER_PAD, BORDER_PAD + N * 24]` on both axes.
+   - If the car hits an outer **corner** (both X and Y at outer road limits) with no valid turn held, it automatically turns along the single remaining open perpendicular road so the player stays in motion.
+   - If the car hits a straight outer border at a T-intersection with no turn held, it stops cleanly at the border road centerline until the player steers along the border road or reverses.
+7. **180° Reverse & Tire Skid:**
+   - Pushing the exact opposite direction while moving triggers a brief braking skid (`REVERSE_BRAKE_TIME = 0.28 s`), decelerating smoothly to zero while emitting a `skidStart` event (which plays `sounds/starbuggy_reverse.wav`).
+   - Once speed reaches zero, the car reverses `dir` 180° and accelerates back up to `75.0` game units/sec over `0.12 s`.
+   - If the player releases the opposite input or turns perpendicular before the car finishes reversing, the skid is canceled and a `skidStop` event is emitted.
+8. **Emergency Brake:**
+   - Triggered by pressing `B` on the keyboard, `B`/left trigger on an Xbox controller, or double-tapping the center ball of the on-screen joystick within `500 ms`.
+   - Toggles `car.braking` on. The car halts immediately in place while keeping its facing direction, emits `brakeStop` if it was moving at speed, and blinks red rear brake lights (`1.0 s` cycle, lit for `50%`).
+   - Pressing `B` again or pushing any valid direction releases the brake and resumes driving.
+9. **Wheel animation:** The 4-frame StarBuggy wheel cycle advances proportionally to distance traveled (`1` frame per `2.0` game units moved), freezing when stopped.
+
+---
+
+## 4. Missiles & Unified Weapons (Phase 2 — Stub)
+
+- **All missiles are created equal:** Every player missile lives in a single `state.missiles[]` array. There is no distinction between a "primary" missile and "extra" missiles; every enemy, hatched alien, and wall responds identically to every missile in a volley.
+- **Continuous volley:** Holding `FIRE` emits evenly spaced missiles in the car's facing direction.
+- **Four-Way Pill:** While active, firing launches missiles in all four cardinal directions simultaneously.
+- **Swept motion:** Missiles test along the full segment from `prevPos` to `currPos` each tick so fast missiles can never skip through an enemy or alien.
+
+---
+
+## 5. Collision Detection — The Touch Rule (Phase 2 — Stub)
+
+- **Rule:** Two adversarial objects collide if and only if their **actual drawn shapes** touch at their **actual drawn positions**, including corner-to-corner diagonal pixel contact. Any visible gap of even one pixel is a miss.
+- **Fair on both sides:** Applies identically to player-vs-enemy, player-vs-alien, and missile-vs-enemy/alien. No 8×8 character-cell approximations, no empty paired cells, and no position lag between rendering and hit testing.
+- **Debug view:** A URL/debug switch (`?hitboxes=1`) draws the exact collision shapes on screen so fairness can be inspected visually.
+
+---
+
+## 6. Enemies & Hatched Aliens (Phase 4 — Stub)
+
+- **Regular enemies (10 per wave):** Spawn on valid N×N roads, patrol intersections, enter pursuit stages on line-of-sight, watch for missiles on their own road (no X-ray vision), avoid humans, and include red pursuing and blind-beacon variants.
+- **Hatched aliens (old name: "Spectar"):** Hatch from the nest, pursue and evade the StarBuggy with missile awareness, stutter when hammered by a missile barrage, track hits-to-kill with the SVG health meter, ramp into beast mode, explode in blood particles with the histrionic death-throes sound, and spawn extra aliens if the player lingers.
+
+---
+
+## 7. Special Features, Flow & Audio (Phases 3–5 — Stub)
+
+- **Mines (Phase 3):** Up to 3 active mines laid behind the car, trapping enemies and hatched aliens.
+- **Hyperspace (Phase 3):** Safe teleport with GPU warp shader effect.
+- **Building Claims (Phase 3):** Driving all 4 sides around a building in one continuous lap leaves evaporating pink tire tracks and reveals the dot-mosaic roof art.
+- **Humans, Baby Rescue, Bobble, Pills (Phases 3–4):** Full native simulation and vector/instanced rendering.
+- **Screen Flow & Audio (Phase 5):** Title/attract mode, coin drop, GET READY, wave CLEAR celebration, bonus screen, GAME OVER, and direct event-driven Web Audio playback for all effects.

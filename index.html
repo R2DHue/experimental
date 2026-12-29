@@ -873,6 +873,7 @@ if(v){v.pri=true;v.solo=true;v.keep=true;}
 }
 
 (async()=>{
+if(/[?&]engine=new\b/.test(location.search)){if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('sw.js').catch(()=>{});await import('./engine/main.js');return;}
 const msg=document.getElementById('msg');
 try{
 const get=async n=>Uint8Array.from(atob(ROMS[n]),c=>c.charCodeAt(0));
