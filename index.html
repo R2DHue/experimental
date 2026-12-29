@@ -1058,41 +1058,28 @@ if(MAZE_ACTIVE){
 }
 const mazeBaseBuf=document.createElement('canvas');mazeBaseBuf.width=240;mazeBaseBuf.height=256;
 const mazeBaseG=mazeBaseBuf.getContext('2d');
-const mazeFxBuf=document.createElement('canvas'),mazeFxG=mazeFxBuf.getContext('2d');
-const MAZE_HEADER_KEEP=20; // v217: game pixels from the top of the screen that the playfield zoom must leave alone (the header display ends at y 19.5)
-function mazeZoomApply(){ // scale the active N x N playfield (y = 16..16+W) to fill the 240x240 playfield; header stays 1:1
-  if(!MAZE_ACTIVE||!MAZE_FILL_PLAYFIELD||!boardUp())return;
+const MAZE_HEADER_KEEP=20; // game pixels from the top of the screen that stay 1:1 (the header display ends at y 19.5)
+const MAZE_ZOOM_Z=(MAZE_ACTIVE&&MAZE_FILL_PLAYFIELD)?240/MAZE_PLAYFIELD_PX:1;
+const mazeZoomOn=()=>MAZE_ZOOM_Z!==1&&boardUp();
+// Draw-time playfield zoom transforms (replaces full-canvas copy-and-stretch in mazeZoomApply):
+// maps active N x N playfield (x: 0..W, y: 16..16+W) directly onto (0..240, 16..256) with zero readbacks.
+function fxSetPx(){
+  if(mazeZoomOn())fx.setTransform(MAZE_ZOOM_Z,0,0,MAZE_ZOOM_Z,0,16*(1-MAZE_ZOOM_Z)*FXS);
+  else fx.setTransform(1,0,0,1,0,0);
+}
+function fxSetGame(){
+  if(mazeZoomOn()){const s=FXS*MAZE_ZOOM_Z;fx.setTransform(s,0,0,s,0,16*(1-MAZE_ZOOM_Z)*FXS);}
+  else fx.setTransform(FXS,0,0,FXS,0,0);
+}
+const mazeMapX=gx=>mazeZoomOn()?gx*MAZE_ZOOM_Z:gx;
+const mazeMapY=gy=>mazeZoomOn()?16+(gy-16)*MAZE_ZOOM_Z:gy;
+function mazeBaseBlit(imgData){ // blit the tiny 240x256 ROM bitmap onto #c, scaling only the playfield when zoomed
+  if(!mazeZoomOn()){ctx.putImageData(imgData,-8,0);return;}
   const W=MAZE_PLAYFIELD_PX;
-  // Base pixel canvas (#c)
-  mazeBaseG.clearRect(0,0,240,256);mazeBaseG.drawImage(cv,0,0);
-  ctx.save();ctx.imageSmoothingEnabled=false;
-  ctx.clearRect(0,16,240,240);ctx.drawImage(mazeBaseBuf,0,16,W,W,0,16,240,240);
-  ctx.restore();
-  // v217: the zoom starts at y = 16, but the header display reaches down to y = 19.5, so the zoom was stretching the bottom of the
-  // scoreboard: the bottoms of the digits were pushed down and "0" read as "n" with a stray underscore, and HI SCR was wiped out.
-  // Put the unscaled header back, down to y = 20 (the fuchsia border starts at about 21.75, so the board's top edge is not covered).
+  mazeBaseG.putImageData(imgData,-8,0);
+  ctx.imageSmoothingEnabled=false;
+  ctx.drawImage(mazeBaseBuf,0,16,W,W,0,16,240,240);
   ctx.drawImage(mazeBaseBuf,0,0,240,MAZE_HEADER_KEEP,0,0,240,MAZE_HEADER_KEEP);
-  // Hi-res vector/sprite overlay (#fx)
-  if(mazeFxBuf.width!==fxc.width||mazeFxBuf.height!==fxc.height){mazeFxBuf.width=fxc.width;mazeFxBuf.height=fxc.height;}
-  mazeFxG.setTransform(1,0,0,1,0,0);mazeFxG.clearRect(0,0,fxc.width,fxc.height);mazeFxG.drawImage(fxc,0,0);
-  fx.save();fx.setTransform(1,0,0,1,0,0);fx.imageSmoothingEnabled=true;fx.imageSmoothingQuality='medium'; // v217: 'high' made this small enlargement (8x8: 1.11x) cost so much that the frame rate fell to about half
-  fx.clearRect(0,16*FXS,240*FXS,240*FXS);
-  fx.drawImage(mazeFxBuf,0,16*FXS,W*FXS,W*FXS,0,16*FXS,240*FXS,240*FXS);
-  fx.restore();
-  fx.save();fx.setTransform(1,0,0,1,0,0); // v217: the header display back, unscaled (see above)
-  fx.drawImage(mazeFxBuf,0,0,fxc.width,MAZE_HEADER_KEEP*FXS,0,0,fxc.width,MAZE_HEADER_KEEP*FXS);fx.restore();
-  // Smooth hyperspace warp canvas (#cw), if visible
-  if(cwOn&&cwv&&cwx){
-    if(mazeFxBuf.width!==cwv.width||mazeFxBuf.height!==cwv.height){mazeFxBuf.width=cwv.width;mazeFxBuf.height=cwv.height;}
-    mazeFxG.setTransform(1,0,0,1,0,0);mazeFxG.clearRect(0,0,cwv.width,cwv.height);mazeFxG.drawImage(cwv,0,0);
-    const s=cwv.width/240;
-    cwx.save();cwx.setTransform(1,0,0,1,0,0);cwx.imageSmoothingEnabled=true;cwx.imageSmoothingQuality='medium'; // v217: see above
-    cwx.clearRect(0,16*s,240*s,240*s);
-    cwx.drawImage(mazeFxBuf,0,16*s,W*s,W*s,0,16*s,240*s,240*s);
-    cwx.restore();
-    cwx.save();cwx.setTransform(1,0,0,1,0,0); // v217: the header display back, unscaled (see above)
-    cwx.drawImage(mazeFxBuf,0,0,cwv.width,MAZE_HEADER_KEEP*s,0,0,cwv.width,MAZE_HEADER_KEEP*s);cwx.restore();
-  }
 }
 // ==================== END MAZE GRID SIZE ====================
 const alive=()=>boardUp()&&(m.mol&15)<8;
@@ -1428,18 +1415,39 @@ const WARP_SMOOTH=true;       // true = the fine warp; false = as before v140 (g
 const WARP_SMOOTH_SCALE=3;    // fine pixels per game pixel. ↑ smoother curves (4 = 16x the old work). 2-4
 const warpSX=new Float32Array(WARP_N*WARP_N),warpSY=new Float32Array(WARP_N*WARP_N); // the warp's source position for each grid pixel (unrounded)
 const cwv=document.getElementById('cw'),cwx=cwv?cwv.getContext('2d'):null;let cwid=null,cwbuf=null,cwOn=false;
-function smoothWarp(src){ // after rippleWarp has filled warpSX/warpSY: draws the fine warp into #cw (the visible part: columns 8..247, as putImageData(-8) shows)
+let cwTabW=0,cwTabZ=0,cwX0=null,cwFx=null,cwDx=null,cwX0_1=null,cwFx_1=null,cwDx_1=null;
+function cwBuildCols(W,K,z){
+  const inv=1/K,invZ=1/z;
+  const mk=(sc)=>{const x0=new Int32Array(W),fx=new Float32Array(W),dx=new Float32Array(W);
+    for(let X=0;X<W;X++){const gx=8+((X+0.5)*inv-0.5)*sc,xi=gx<0?0:gx>254?254:gx|0,f=gx-xi<0?0:gx-xi>1?1:gx-xi;x0[X]=xi;fx[X]=f;dx[X]=gx-(xi+f);}
+    return [x0,fx,dx];};
+  [cwX0_1,cwFx_1,cwDx_1]=mk(1);
+  if(z!==1)[cwX0,cwFx,cwDx]=mk(invZ);else{cwX0=cwX0_1;cwFx=cwFx_1;cwDx=cwDx_1;}
+  cwTabW=W;cwTabZ=z;
+}
+function smoothWarp(src){ // after rippleWarp has filled warpSX/warpSY: draws the fine warp directly at zoomed size into #cw (zero second stretch)
   const K=WARP_SMOOTH_SCALE,W=240*K,H=256*K;if(!cwx)return false;
   if(!cwid||cwv.width!==W){cwv.width=W;cwv.height=H;cwid=cwx.createImageData(W,H);cwbuf=new Uint32Array(cwid.data.buffer);}
-  const black=WARP.edgeBlack,inv=1/K;
-  for(let Y=0;Y<H;Y++){const gy=(Y+0.5)*inv-0.5,y0=gy<0?0:gy>254?254:gy|0,fy=Math.min(1,Math.max(0,gy-y0)),r0=y0*WARP_N,r1=r0+WARP_N,o=Y*W;
-    for(let X=0;X<W;X++){const gx=8+(X+0.5)*inv-0.5,x0=gx<0?0:gx>254?254:gx|0,fxx=Math.min(1,Math.max(0,gx-x0));
-      const a=r0+x0,b=a+1,c=r1+x0,d=c+1;
-      let sx=(warpSX[a]*(1-fxx)+warpSX[b]*fxx)*(1-fy)+(warpSX[c]*(1-fxx)+warpSX[d]*fxx)*fy,sy=(warpSY[a]*(1-fxx)+warpSY[b]*fxx)*(1-fy)+(warpSY[c]*(1-fxx)+warpSY[d]*fxx)*fy;
-      sx+=gx-(x0+fxx);sy+=gy-(y0+fy); // (zero inside the grid; keeps the edge rows right)
-      let ix=(sx+0.5)|0,iy=(sy+0.5)|0;
-      if(sx<-0.5||sx>255.5||sy<-0.5||sy>255.5){if(black){cwbuf[o+X]=0xff000000;continue;}ix=ix<0?0:ix>255?255:ix;iy=iy<0?0:iy>255?255:iy;}
-      cwbuf[o+X]=src[iy*WARP_N+ix];}}
+  const zoom=mazeZoomOn(),z=zoom?MAZE_ZOOM_Z:1,invZ=1/z;
+  if(cwTabW!==W||cwTabZ!==z)cwBuildCols(W,K,z);
+  const black=WARP.edgeBlack,inv=1/K,hdrY=16*K;
+  for(let Y=0;Y<H;Y++){
+    if(HEADER_DISPLAY_ON&&Y<hdrY){cwbuf.fill(0xff000000,Y*W,(Y+1)*W);continue;}
+    const syScreen=(Y+0.5)*inv-0.5,inPf=zoom&&Y>=hdrY;
+    const gy=inPf?16+(syScreen-16)*invZ:syScreen;
+    const y0=gy<0?0:gy>254?254:gy|0,fyRaw=gy-y0,fy=fyRaw<0?0:fyRaw>1?1:fyRaw,ofy=1-fy,dy=gy-(y0+fy);
+    const r0=y0*WARP_N,r1=r0+WARP_N,o=Y*W;
+    const X0=inPf?cwX0:cwX0_1,FX=inPf?cwFx:cwFx_1,DX=inPf?cwDx:cwDx_1;
+    for(let X=0;X<W;X++){
+      const x0=X0[X],fxx=FX[X],ofxx=1-fxx,a=r0+x0,b=a+1,c=r1+x0,d=c+1;
+      const sx=(warpSX[a]*ofxx+warpSX[b]*fxx)*ofy+(warpSX[c]*ofxx+warpSX[d]*fxx)*fy+DX[X];
+      const sy=(warpSY[a]*ofxx+warpSY[b]*fxx)*ofy+(warpSY[c]*ofxx+warpSY[d]*fxx)*fy+dy;
+      if(sx<-0.5||sx>255.5||sy<-0.5||sy>255.5){
+        if(black){cwbuf[o+X]=0xff000000;continue;}
+        let ix=(sx+0.5)|0,iy=(sy+0.5)|0;ix=ix<0?0:ix>255?255:ix;iy=iy<0?0:iy>255?255:iy;
+        cwbuf[o+X]=src[iy*WARP_N+ix];continue;
+      }
+      cwbuf[o+X]=src[(((sy+0.5)|0)<<8)+((sx+0.5)|0)];}}
   cwx.putImageData(cwid,0,0);return true;}
 function cwShow(on){if(!cwv||on===cwOn)return;cwOn=on;cwv.style.display=on?'block':'none';}
 let warpTwist=0,warpPreview=-1,warpLoop=false; // warpPreview: frame of a preview from the ?tune panel, -1 = none
@@ -1479,6 +1487,7 @@ function rippleWarp(src,dst,f){ // draws the warped picture of src into dst
       const p=ri<WARP_RMAX?ringPush[ri]*(1-fr)+ringPush[ri+1]*fr:0,t=p*tw,c=swirlCos[ri<WARP_RMAX?ri:WARP_RMAX],s=swirlSin[ri<WARP_RMAX?ri:WARP_RMAX];
       let sx=WARP_C+dx*c+dy*s-warpUx[i]*p+warpUy[i]*t-hx,sy=WARP_C-dx*s+dy*c-warpUy[i]*p-warpUx[i]*t-colShiftY[x]; // undo the swirl, then the rings, the twist, the bend and the haze
       warpSX[i]=sx;warpSY[i]=sy; // v140: kept unrounded for the smooth warp
+      if(!dst)continue;
       sx=(sx+0.5)|0;sy=(sy+0.5)|0;
       if(sx<0||sx>255||sy<0||sy>255){if(black){dst[i]=0xff000000;continue;}sx=sx<0?0:sx>255?255:sx;sy=sy<0?0:sy>255?255:sy;}
       dst[i]=src[sy*WARP_N+sx];}}}
@@ -2058,8 +2067,9 @@ function drawBlood(){ // with the overlay scaled to board pixels
   if(SPECTAR_BLOOD_OFF_SCREEN){const dpr=window.devicePixelRatio||1,W=Math.round(innerWidth*dpr),H=Math.round(innerHeight*dpr),R=fxc.getBoundingClientRect(),k=R.width/240;
     if(bloodFS.width!==W||bloodFS.height!==H){bloodFS.width=W;bloodFS.height=H;}
     if(!bloodFSon){bloodFS.style.display='block';bloodFSon=true;}
-    fx=bloodFG;fx.setTransform(1,0,0,1,0,0);fx.clearRect(0,0,W,H);fx.setTransform(k*dpr,0,0,k*dpr,R.left*dpr,R.top*dpr); // board pixels -> the screen
-    X0=-R.left/k-3;X1=(innerWidth-R.left)/k+3;Y0=-R.top/k-3;Y1=(innerHeight-R.top)/k+3;}
+    const z=mazeZoomOn()?MAZE_ZOOM_Z:1,ty=16*(1-z)*k*dpr;
+    fx=bloodFG;fx.setTransform(1,0,0,1,0,0);fx.clearRect(0,0,W,H);fx.setTransform(k*dpr*z,0,0,k*dpr*z,R.left*dpr,R.top*dpr+ty); // board pixels -> the screen
+    X0=(-R.left/k)/z-3;X1=((innerWidth-R.left)/k)/z+3;Y0=((-R.top/k)-16*(1-z))/z-3;Y1=(((innerHeight-R.top)/k)-16*(1-z))/z+3;}
   const C=blood.C,fade=SPECTAR_BLOOD_FADE_OUT?Math.min(1,Math.max(0,(SPECTAR_BLOOD_TOTAL_MS/1000-t)/0.5)):1,go0=Math.log(1+t/SPECTAR_BLOOD_SLOWDOWN_SECONDS),goOf=p=>p.S===SPECTAR_BLOOD_SLOWDOWN_SECONDS?go0:Math.log(1+t/p.S); // fastest at first, slower the farther out
   if(t<0.15){fx.fillStyle=`rgba(${C.splash[0]},${C.splash[1]},${C.splash[2]},${(1-t/0.15)*0.8})`;fx.beginPath();fx.arc(blood.x,blood.y,3+t*40,0,Math.PI*2);fx.fill();} // the splash
   const B=C.dropBright,K=C.dropDark,col=age=>`rgba(${Math.round(B[0]+(K[0]-B[0])*age)},${Math.round(B[1]+(K[1]-B[1])*age)},${Math.round(B[2]+(K[2]-B[2])*age)},${fade})`;
@@ -2279,10 +2289,16 @@ function drawHyLand(){ // v140: the white landing whirl, carrying on after the j
     fx.fillStyle=`rgba(255,255,255,${(0.95*fade).toFixed(3)})`;fx.beginPath();fx.arc(cx+Math.cos(a)*rr,cy+Math.sin(a)*rr,1.2,0,Math.PI*2);fx.fill();}
   fx.fillStyle=`rgba(255,255,255,${(0.55*fade*fade).toFixed(3)})`;fx.beginPath();fx.arc(cx,cy,3+2*(1-q),0,Math.PI*2);fx.fill(); // the white disk, dimming
   fx.globalCompositeOperation='source-over';}
+function drawHeaderLayer(){ // header, scoreboard, and flying-point landing flashes: always 1:1 (never playfield-zoomed), on top of the playfield
+  fx.setTransform(FXS,0,0,FXS,0,0);
+  drawRollDots();drawSegmentScores();
+  if(POINTS_ONE_LOOK){drawPointsUp();drawFlyLand();}else drawFlyLand();
+}
 function drawFx(){
   if((fitTick++&31)===0)fitFx();
   {const now=performance.now();if(!paused&&!(frozen&&(frozen.type==='death'||frozen.type==='blink')))animT+=Math.min(100,now-animLast);animLast=now;} // animation clock: real time, so it runs at the same speed on 60 Hz and 120 Hz screens, and stops while paused
   fx.setTransform(1,0,0,1,0,0);fx.clearRect(0,0,fxc.width,fxc.height);
+  fxSetPx();
   drawFrame();drawBuildings();if(BUILDING_CLAIM_ON)claimDrawRoofs();drawNest();extraNests(); // v216: claimDrawRoofs - the dot circles on the roofs
   drawBrakeMarks(); // v212: burned rubber, under everything
   if(BUILDING_CLAIM_ON)claimDrawTracks(); // v216: the pink tire tracks of a lap around a building
@@ -2297,14 +2313,14 @@ function drawFx(){
   if(m.hiCar)drawCar();
   drawFourWayBlink();drawMineLifts(); // v145: the white blinks as four-way fire runs out; an enemy blown up off a mine
   drawTextScreens(); // v168: the game's own text screens, over the original ones
-  if(!boardUp())clearCover=0;else if((fanOn()&&clearT>0.35)||clearCover>0){if(clearCover>0&&!paused)clearCover--;fx.fillStyle=TEXT_BACKGROUND;fx.fillRect(0,0,fxc.width,fxc.height);} // v169: dark from the celebration to the bonus screen
-  fx.setTransform(FXS,0,0,FXS,0,0);
-  drawHyLand();if(!ALIEN_METER_ALWAYS_ABOVE){glideAlien(drawAlienMeter);extraMeters();}drawAlienBonus();drawPillPoints();if(!POINTS_ONE_LOOK)drawFlyLand();drawBlood();drawSplats();drawRollDots();drawSegmentScores();drawBobble();if(ALIEN_METER_ALWAYS_ABOVE&&boardUp()){glideAlien(drawAlienMeter);extraMeters();}if(POINTS_ONE_LOOK){drawPointsUp();drawFlyLand();} // v140: drawHyLand - the landing whirl's afterglow
+  if(!boardUp())clearCover=0;else if((fanOn()&&clearT>0.35)||clearCover>0){if(clearCover>0&&!paused)clearCover--;fx.setTransform(1,0,0,1,0,0);fx.fillStyle=TEXT_BACKGROUND;fx.fillRect(0,0,fxc.width,fxc.height);} // v169: dark from the celebration to the bonus screen
+  fxSetGame();
+  drawHyLand();if(!ALIEN_METER_ALWAYS_ABOVE){glideAlien(drawAlienMeter);extraMeters();}drawAlienBonus();drawPillPoints();drawBlood();drawSplats();drawBobble();if(ALIEN_METER_ALWAYS_ABOVE&&boardUp()){glideAlien(drawAlienMeter);extraMeters();} // v140: drawHyLand - the landing whirl's afterglow; header/scores drawn unzoomed in drawHeaderLayer()
   if(warpPreview>=0&&!(frozen&&frozen.type==='hyper'))drawCrests(warpPreview); // a preview from the ?tune panel
   if(!frozen)return;const z=frozen;
   if(z.type==='hyper'){
     fx.globalCompositeOperation='lighter';
-    const dim=Math.sin(Math.min(1,z.f/z.dur)*Math.PI);fx.fillStyle=`rgba(20,0,60,${0.35*dim})`;fx.fillRect(0,0,240,256);
+    const dim=Math.sin(Math.min(1,z.f/z.dur)*Math.PI);fx.fillStyle=`rgba(20,0,60,${0.35*dim})`;fx.fillRect(0,16,240,240);
     // glowing crests of the pond ripples spreading from the center of the screen (matches the warp below)
     drawCrests(z.f);
     const phase1=z.f<z.mid,p=phase1?z.f/z.mid:(z.f-z.mid)/(z.dur-z.mid);
@@ -2516,7 +2532,7 @@ function drawPointsUp(){ // with the overlay at board pixels
   const fx=pointsLayer(pointsUp.length>0);if(!fx)return;fx.save(); // v194: on their own layerfx.textAlign='left';fx.textBaseline='middle';fx.lineJoin='round';
   for(const q of pointsUp){const ms=animT-q.t0,F=q.f,H=POINTS_SIZE,C=POINTS_COLORS,font=h=>`900 ${h}px "Helvetica Neue",Arial,sans-serif`;
     if(!q.w){fx.font=font(100);q.w=[...q.v].map(c=>fx.measureText(c).width/100);q.W=q.w.reduce((a,b)=>a+b,0);} // the digits' widths, for a height of 1
-    const x0=POINTS_PAST_THE_EDGE>0?q.x:Math.min((MAZE_FRAME_R-1)-q.W*H/2,Math.max(8+q.W*H/2,q.x)),y0=Math.min(MAZE_FRAME_B-3,Math.max(30,q.y)),at=t=>flyPos(x0,y0,F,t);
+    const x0=mazeMapX(POINTS_PAST_THE_EDGE>0?q.x:Math.min((MAZE_FRAME_R-1)-q.W*H/2,Math.max(8+q.W*H/2,q.x))),y0=mazeMapY(Math.min(MAZE_FRAME_B-3,Math.max(30,q.y))),at=t=>flyPos(x0,y0,F,t);
     const one=(x,y,h,late,a,glow)=>{fx.globalAlpha=a;fx.font=font(h);let cx=x-q.W*h/2;
       for(let i=0;i<q.v.length;i++){const k=Math.floor((ms-late-i*POINTS_DIGIT_DELAY_MS)/Math.max(1,POINTS_COLOR_MS)),col=C[k<=0?0:k%C.length];
         fx.shadowBlur=0;fx.lineWidth=h*0.22;fx.strokeStyle='rgba(0,0,0,0.85)';fx.strokeText(q.v[i],cx,y);
@@ -3236,10 +3252,15 @@ function frameHideRom(img){ // the game's cyan line around the maze is left out 
   const rx=MAZE_FRAME_R-1,by=MAZE_FRAME_B-1;
   for(let x=7;x<=rx;x++)for(const y of [23,by]){const j=y*256+x+8;if(img[j]>>>0===line)img[j]=bg;}
   for(let y=23;y<=by;y++)for(const x of [7,rx]){const j=y*256+x+8;if(img[j]>>>0===line)img[j]=bg;}}
-function drawFrame(){ // on the overlay, under everything else; gaps the player explosion has due are cut first
-  if(!FRAME_ON||!boardUp())return;if(frameFXS!==FXS||(frameCut&&!playerExplosionCutsFrame()))frameBuild();
+function drawFrame(){ // on the overlay, under everything else; vector stroke directly when intact (avoids 1200x1280 canvas blit every frame), frameC only while explosion gaps are cut
+  if(!FRAME_ON||!boardUp())return;
+  if(!playerExplosionCutsFrame()){
+    if(frameCut){frameCut=0;playerExplosionFrameRebuilt();}
+    fxSetPx();framePath(fx,FXS);fx.lineWidth=FRAME.W*FXS;fx.strokeStyle=`rgb(${FRAME.RGB[0]},${FRAME.RGB[1]},${FRAME.RGB[2]})`;fx.stroke();return;
+  }
+  if(frameFXS!==FXS)frameBuild();
   frameCut+=playerExplosionCutFrameGaps(frameG,FXS);
-  fx.setTransform(1,0,0,1,0,0);fx.drawImage(frameC,0,0);}
+  fxSetPx();fx.drawImage(frameC,0,0);}
 // ==================== END BOARD FRAME ====================
 //
 //
@@ -3463,6 +3484,7 @@ function playerExplosionDraw(){ // the dots, on top of everything
   const K=boom.v*playerExplosionDistance(t,P); // game pixels flown by a dot of distance share 1
   fx.setTransform(1,0,0,1,0,0);const W=fxc.width,H=fxc.height;
   if(boom.f<PE.PLAYER_EXPLOSION_FLASH_FRAMES){fx.fillStyle=`rgba(255,255,255,${PE.PLAYER_EXPLOSION_FLASH_OPACITY})`;fx.fillRect(0,0,W,H);}
+  fxSetPx();
   const lut=PEX_LUT[Math.min(127,Math.round(u*127))],col=lut[0],fo=PE.PLAYER_EXPLOSION_FADE_OUT_MS/1000,fadeAt=P.T-fo; // the color always follows PLAYER_EXPLOSION_COLORS
   const al=fo>0?(t<fadeAt?1:Math.pow(Math.max(0,1-(t-fadeAt)/fo),PE.PLAYER_EXPLOSION_FADE_OUT_CURVE)):lut[1];if(al<=0.004)return;
   fx.globalAlpha=al;const D=Math.max(3,Math.round(PE.PLAYER_EXPLOSION_DOT_SIZE*FXS)),h=D/2,X=boom.x*FXS,Y=boom.y*FXS,k=K*FXS,dot=playerExplosionDot(D,col);
@@ -3662,7 +3684,7 @@ function buildShatter(){ // [direction: up, down, right, left][frame], like the 
 function drawShatters(){ // with the overlay at 1:1 canvas pixels
   if(!shatters.length)return;if(!shatterImg.complete||!shatterImg.naturalWidth){shatters.length=0;return;}
   if(!shatterSpr||shatterSpr[0][0].width!==Math.round(8*FXS*RED_ENEMY_SHATTER_SPAN))buildShatter();
-  fx.setTransform(1,0,0,1,0,0);fx.globalAlpha=1;
+  fxSetPx();fx.globalAlpha=1;
   for(let i=shatters.length-1;i>=0;i--){const q=shatters[i],t=animT-q.t0;if(t>=shatterTotal()){shatters.splice(i,1);continue;}
     const spr=(q.w?shatterSprW:shatterSpr)[q.d&3][Math.min(shatterFrame(t),shatterSpr[0].length-1)]; // v161: (q.w) the white enemy's own colors
     fx.drawImage(spr,Math.round(q.x*FXS-spr.width/2),Math.round(q.y*FXS-spr.height/2));}}
@@ -3793,7 +3815,7 @@ function eexSpawn(slot,rnd){const N=eexN[slot]=Math.max(1,Math.min(RED_ENEMY_EXP
     for(let i=0;i<n;i++){const q=(i+rnd())/n*4,side=Math.floor(q)%4,f=(q-Math.floor(q))*2-1,end=g*(1.05+0.25*rnd()); // spread round the square, a little uneven
       const [x,y]=[[f,-1],[1,f],[-f,1],[-1,-f]][side];eexSX[o+i]=x*end;eexSY[o+i]=y*end;}}dbg('eexSpawn','slot '+slot+' ACTIVE '+m.ram[0xb1]);}
 function drawEnemyBooms(){
-  if(!RED_ENEMY_EXPLOSION_ON)return;fx.setTransform(1,0,0,1,0,0);
+  if(!RED_ENEMY_EXPLOSION_ON)return;fxSetPx();
   const B=REX,sz=Math.max(2,Math.round(B.RED_ENEMY_EXPLOSION_BLOCK_SIZE*FXS)),h=sz/2,ext=(eexSize()-B.RED_ENEMY_EXPLOSION_BLOCK_SIZE)/2,life=eexLifeS(),fs=Math.min(1,Math.max(0.01,B.RED_ENEMY_EXPLOSION_QUICKEST_FADE_SHARE));let any=false,col=-1;
   for(let k=0;k<RED_ENEMY_EXPLOSION_MAX_AT_ONCE;k++){if(eexF[k]<0)continue;const t=eexAge(k);if(t<0){any=true;continue;} /* still waiting for the shatter frames */ if(t>=life)continue;any=true;
     const reachNow=eexReach(t),edgeAt=eexEdgeAt(),R=reachNow*ext,X=eexX[k],Y=eexY[k],o=k*RED_ENEMY_EXPLOSION_MAX_BLOCKS,tf=t-B.RED_ENEMY_EXPLOSION_HOLD_BEFORE_FADE_SECONDS; // tf: seconds into the fade (negative = still holding)
@@ -4109,7 +4131,7 @@ function drawFireball(q){ // v212: one star of sharp triangles, a few of them ve
   const n=Math.max(3,MINE_FIREBALL_SPIKES),far=1+(MINE_FIREBALL_LONG_REACH-1)*Math.max(0,1-ms/Math.max(1,MINE_FIREBALL_LONG_MS)),a0=mkHash(q.id,1)*Math.PI*2;
   const long=new Set();for(let k=0;k<Math.min(n,MINE_FIREBALL_LONG_SPIKES);k++)long.add(Math.floor((k+0.7*mkHash(k,q.id+5))*n/MINE_FIREBALL_LONG_SPIKES)%n); // spread around, not evenly
   const g=fx.createRadialGradient(X,Y,0,X,Y,R);for(const [at,c] of MINE_FIREBALL_COLORS)g.addColorStop(at,c);
-  fx.save();fx.setTransform(1,0,0,1,0,0);fx.fillStyle=g;fx.beginPath();
+  fx.save();fxSetPx();fx.fillStyle=g;fx.beginPath();
   for(let i=0;i<n;i++){const step=Math.PI*2/n,w=a0+(i+0.55*(mkHash(i,q.id)-0.5))*step,tip=R*(0.74+0.26*mkHash(i,q.id+2))*(long.has(i)?far:1),v=a0+(i+0.5+0.3*(mkHash(i,q.id+9)-0.5))*step,cut=R*MINE_FIREBALL_NOTCH*(0.85+0.3*mkHash(i,q.id+3));
     fx.lineTo(X+Math.cos(w)*tip,Y+Math.sin(w)*tip);fx.lineTo(X+Math.cos(v)*cut,Y+Math.sin(v)*cut);}
   fx.closePath();fx.fill();fx.restore();}
@@ -4117,7 +4139,7 @@ function drawMineLifts(){ // with the overlay at 1:1 canvas pixels, over everyth
   if(!mineLifts.length)return;
   if(!enemySpr)buildEnemySprites();
   const src=(redMode&&enemyRedSrc)?enemyRedSrc:enemySrc,C=MINE_KILL_FLASH_COLORS,n=Math.max(3,MINE_KILL_FLASH_POINTS);
-  fx.save();fx.setTransform(1,0,0,1,0,0);fx.imageSmoothingEnabled=true;fx.imageSmoothingQuality='high';
+  fx.save();fxSetPx();fx.imageSmoothingEnabled=true;fx.imageSmoothingQuality='high';
   for(const q of mineLifts){const ms=animT-q.t0;if(ms<0||ms>=MINE_KILL_FLASH_MS)continue; // the flash, under the enemy
     const u=ms/MINE_KILL_FLASH_MS,grow=Math.min(1,u/0.2),X=q.x*FXS,Y=q.y*FXS,R=MINE_KILL_FLASH_SIZE/2*FXS*(0.3+0.7*grow),seed=Math.floor(animT/MINE_KILL_FLASH_FLICKER_MS);
     fx.globalAlpha=u<0.45?1:Math.max(0,1-(u-0.45)/0.55);
@@ -4131,7 +4153,7 @@ function drawMineLifts(){ // with the overlay at 1:1 canvas pixels, over everyth
   if(src&&src.length)for(const q of mineLifts){const ms=animT-q.t0;if(ms<0||ms>=MINE_KILL_LIFT_MS)continue; // the enemy, rising
     const u=Math.max(0,(ms-MINE_KILL_LIFT_AFTER_MS)/Math.max(1,MINE_KILL_LIFT_MS-MINE_KILL_LIFT_AFTER_MS)),e=1-(1-u)*(1-u),sc=1+(MINE_KILL_LIFT_SCALE-1)*e;
     const S=8*FXS*(1+2*enemyPad)*sc,fr=((animT/ENEMY_FRAME_MS)|0)%src.length;
-    fx.setTransform(1,0,0,1,q.x*FXS,q.y*FXS);fx.rotate([Math.PI,0,-Math.PI/2,Math.PI/2][q.d]+MINE_KILL_LIFT_SPIN*Math.PI*2*e);
+    fxSetPx();fx.translate(q.x*FXS,q.y*FXS);fx.rotate([Math.PI,0,-Math.PI/2,Math.PI/2][q.d]+MINE_KILL_LIFT_SPIN*Math.PI*2*e);
     if(q.w&&enemyPatrolImg.ok){ // v161: a white enemy rises as the white vehicle (its vector art, sharp at any size), its beacon still turning
       const inner=S/(1+2*enemyPad),k6=inner/6000;fx.drawImage(enemyPatrolImg,-inner/2,-inner/2,inner,inner);
       if(enemyBlindOK){const bx=BLIND_BEACON_CENTER[0]*k6-inner/2,by=BLIND_BEACON_CENTER[1]*k6-inner/2;fx.save();fx.translate(bx,by);
@@ -4288,7 +4310,7 @@ function drawPillPoints(){ // v158: with the overlay at board pixels - the point
 function drawFourWayBlink(){ // the starbuggy blinks white as four-way fire runs out
   if(fourLeft<=0||!alive()||frozen||m.hideP)return;const warnF=fourWarnF();if(fourLeft>warnF||warnF<=0)return;
   const per=warnF/Math.max(1,FOUR_WAY_WARN_BLINKS);if(((warnF-fourLeft)%per)>=per/2)return;
-  const pc=m.mol&15;if(pc>3)return;const art=m.hiCar&&carSpr,o=art?carO():0,w=blinkSprite(pc,art?carS():8*FXS);if(w){fx.setTransform(1,0,0,1,0,0);const [gx,gy]=glideCar();fx.drawImage(w,Math.round((224-gx)*FXS)-o,Math.round((240-gy)*FXS)-o);}}
+  const pc=m.mol&15;if(pc>3)return;const art=m.hiCar&&carSpr,o=art?carO():0,w=blinkSprite(pc,art?carS():8*FXS);if(w){fxSetPx();const [gx,gy]=glideCar();fx.drawImage(w,Math.round((224-gx)*FXS)-o,Math.round((240-gy)*FXS)-o);}}
 window.__pill={get pill(){return pill;},get fourLeft(){return fourLeft;},get due(){return pillDue;},get play(){return pillPlay;},get count(){return pillCount;},
   force(){pillDue=pillPlay;},four(s){fourLeft=Math.round((s||FOUR_WAY_SECONDS)*60);}};
 // ==================== END FOUR-WAY PILL ====================
@@ -4947,7 +4969,7 @@ function babyPicture(slid,farStep,dir,white){ // at the overlay's own resolution
 function drawBaby(h,x,y,size,alpha,rim){if(warpFrameNow()>=0){const w=warpOffset(x+8,y);x+=w[0];y+=w[1];}
   for(const white of rim?[true,false]:[false]){const c=babyPicture(babySlid(h.t),h.t%2>=1,h.dir,white),w=c.width*size,H=c.height*size;fx.globalAlpha=alpha;fx.drawImage(c,Math.round(x*FXS-w/2),Math.round(y*FXS-H/2),w,H);}}
 function drawHuman(){ // with the overlay at 1:1 canvas pixels, on the road, under everything that moves
-  if(!human&&!humanHop)return;fx.save();fx.setTransform(1,0,0,1,0,0);fx.imageSmoothingEnabled=false;
+  if(!human&&!humanHop)return;fx.save();fxSetPx();fx.imageSmoothingEnabled=false;
   if(human){const h=human,left=HUMAN_STAY_SECONDS*60-h.age,W=HUMAN_WARN_SECONDS*60,per=W/Math.max(1,HUMAN_WARN_FLASHES);
     drawBaby(h,h.x,h.y+BABY_FLOOR,1,Math.min(1,(animT-h.t0)/300)*Math.max(0,1-h.gone/(HUMAN_FADE_SECONDS*60))*(h.ping>0?Math.abs(h.ping/Math.max(1,Math.round(HUMAN_PING_SECONDS*60))-1):1),left>0&&left<=W&&((W-left)%per)<per/2);}
   if(human&&human.pingT!==undefined){const u=(animT-human.pingT)/600;if(u>=0&&u<1){fx.globalAlpha=(1-u)*0.9;fx.strokeStyle='#FFFFFF';fx.lineWidth=FXS*(1.4-0.9*u);fx.beginPath();fx.arc(human.x*FXS,(human.y+BABY_FLOOR)*FXS,FXS*(4+13*u),0,Math.PI*2);fx.stroke();fx.globalAlpha=1;}} // the "ping": a ring spreading where the baby arrives
@@ -4988,7 +5010,7 @@ function drawBobble(){
   if(!boardUp()||!started){bobble=null;return;}
   if(t>=BOBBLE_SECONDS||!alive()){bobble=null;return;}
   const {cx,cy,R,x,y}=q,k=t<0.16?1-Math.pow(1-t/0.16,3)*(1-t/0.16*1.2):Math.min(1,(BOBBLE_SECONDS-t)/0.1),a=Math.atan2(cy-y,cx-x),px=cx-Math.cos(a)*5,py=cy-Math.sin(a)*5; // the tip of its point, just short of the starbuggy
-  fx.save();fx.setTransform(FXS,0,0,FXS,0,0);fx.translate(px,py);fx.scale(Math.max(0.01,k),Math.max(0.01,k));fx.translate(-px,-py);fx.globalAlpha=1; // it grows out of its point
+  fx.save();fxSetGame();fx.translate(px,py);fx.scale(Math.max(0.01,k),Math.max(0.01,k));fx.translate(-px,-py);fx.globalAlpha=1; // it grows out of its point
   const w=0.24,shape=()=>{fx.beginPath();fx.arc(x,y,R,a+w,a-w+Math.PI*2);fx.lineTo(px,py);fx.closePath();};
   fx.lineJoin='round';shape();fx.lineWidth=BOBBLE_SIZE*0.075;fx.strokeStyle=BOBBLE_COLORS.rim;fx.stroke();fx.fillStyle=BOBBLE_COLORS.back;fx.fill();
   fx.beginPath();fx.arc(x,y,R-0.3,0,7);fx.clip();fx.translate(x,y);fx.scale(R*0.94,R*0.94);bobbleBaby(fx,BOBBLE_ARMS);fx.restore();}
@@ -5259,7 +5281,7 @@ function deathScreenCheck(){ // once per step while the frozen death picture is 
 }
 function drawBlink(){ // the white car, on the overlay, while it blinks
   if(!frozen||frozen.type!=='blink')return;const z=frozen,per=DEATH_BLINK_ON+DEATH_BLINK_OFF,on=(z.f%per)<DEATH_BLINK_ON&&!(hitFlashLeft>0); // v147: no white car while the hit flashes are still going
-  fx.setTransform(1,0,0,1,0,0);const o=m.hiCar&&carSpr?carO():0,X=(224-m.s1x)*FXS-o,Y=(240-m.s1y)*FXS-o,S=8*FXS+2*o;
+  fxSetPx();const o=m.hiCar&&carSpr?carO():0,X=(224-m.s1x)*FXS-o,Y=(240-m.s1y)*FXS-o,S=8*FXS+2*o;
   if(!on){if(m.hiCar&&carSpr)fx.drawImage(carSpr[z.carPc][Math.floor(carTread)%carN],X,Y);return;} // between blinks: the car as it was
   const w=blinkSprite(z.carPc,S);if(w)fx.drawImage(w,X,Y);
 }
@@ -5719,8 +5741,8 @@ function loopBody(t){sndDbgUpdate(t);acc+=Math.min(100,t-last);last=t;
   m.hiEnemies=enemiesReady();m.hiCar=carReady();m.hiSpec=specReady();
   hitFlashShow();
   if(deathScreen){updHyperUI();mineUI();requestAnimationFrame(loop);return;} // the car's death: the picture stays as the explosion left it until the next screen
-  m.render(buf);frameHideRom(buf);{const wf=warpFrameNow();if(wf>=0){rippleWarp(buf,wbuf,wf);ctx.putImageData(wid,-8,0);cwShow(WARP_SMOOTH&&smoothWarp(buf));}else{ctx.putImageData(id,-8,0);cwShow(false);}} // v140: + the smooth warp on #cw
-  try{drawFx();drawShatters();drawEnemyBooms();drawBlink();playerExplosionDraw();mazeZoomApply();}catch(e){console.error(e);} // a fault while painting the overlay must never stop the game itself
+  m.render(buf);frameHideRom(buf);{const wf=warpFrameNow();if(wf>=0){if(WARP_SMOOTH){rippleWarp(buf,null,wf);cwShow(smoothWarp(buf));}else{rippleWarp(buf,wbuf,wf);mazeBaseBlit(wid);cwShow(false);}}else{mazeBaseBlit(id);cwShow(false);}} // v140: + the smooth warp on #cw (zoomed directly, no second stretch)
+  try{drawFx();drawShatters();drawEnemyBooms();drawBlink();playerExplosionDraw();drawHeaderLayer();}catch(e){console.error(e);} // a fault while painting the overlay must never stop the game itself
   updHyperUI();mineUI();requestAnimationFrame(loop);}
 requestAnimationFrame(loop);
 const I=m.inp;
@@ -5788,7 +5810,7 @@ function drawBrakeMarks(){ // with the overlay at 1:1 canvas pixels, on the bare
   if(warpFrameNow()>=0)return;const [R,G,B]=LOOK.marks,S=carS()/FXS;
   for(const q of brakeMarks){if(q.live){const [x,y]=brakeSpot(),e=(x-q.x)*q.dx+(y-q.y)*q.dy;if(!brakeOn)q.live=false;else q.end=Math.max(q.end,Math.min(e,BRAKE_SKID_PIXELS+2));}
     const left=BRAKE_MARKS_SECONDS-(animT-q.t0)/1000,a=BRAKE_MARKS_SOLID*Math.max(0,Math.min(1,left/Math.max(0.01,BRAKE_MARKS_FADE_SECONDS))),from=-q.back-S*0.4,to=q.end+S*0.4,w=S*0.2; // from behind the rear wheels to under the front ones
-    fx.save();fx.setTransform(FXS*q.dx,FXS*q.dy,-FXS*q.dy,FXS*q.dx,q.x*FXS,q.y*FXS); // along the road = across the page
+    fx.save();fxSetPx();fx.transform(FXS*q.dx,FXS*q.dy,-FXS*q.dy,FXS*q.dx,q.x*FXS,q.y*FXS); // along the road = across the page
     const g=fx.createLinearGradient(from,0,from+Math.min(6,to-from),0);g.addColorStop(0,`rgba(${R},${G},${B},0)`);g.addColorStop(1,`rgba(${R},${G},${B},${a})`);fx.fillStyle=g; // the rubber comes on gradually
     for(const side of [-1,1])fx.fillRect(from,side*S*0.385-w/2,to-from,w);fx.restore();}}
 let brakeSkid=0,brakeSkidAll=0,brakeSkidTicks=2; // the skid: pixels still to go, pixels in all, ticks per pixel when it began
@@ -5938,8 +5960,9 @@ document.addEventListener('touchmove',e=>e.preventDefault(),{passive:false});
 // picture (a 6 x 6 crop of the Mona Lisa's face, made from the public-domain painting), sweeping out from the center, a points popup flies
 // up to the score, and a short sound plays. A claimed roof stays revealed for the rest of the screen.
 // The tire tracks are the old dormant tire-track look (CAR_TRAIL, two dashed tread lines), now pink and kept for the whole lap.
-// Everything is behind BUILDING_CLAIM_ON; with it off (or ?claim=0) the game is exactly as before.
-const BUILDING_CLAIM_ON=(()=>{const q=location.search.match(/[?&]claim=([01])(?!\d)/);if(q)return q[1]==='1';return true;})(); // master switch. ?claim=0 turns it off, ?claim=1 on
+// Dec 29, 2026: switched off at the user's request (messy and distracting in-game); code kept dormant for now.
+// Everything is behind BUILDING_CLAIM_ON; with it off (default, or ?claim=0) no claim code runs and the picture rooftops are back.
+const BUILDING_CLAIM_ON=(()=>{const q=location.search.match(/[?&]claim=([01])(?!\d)/);if(q)return q[1]==='1';return false;})(); // master switch. ?claim=1 turns it on, ?claim=0 off
 // ---- THE FADE TIME ----
 const TRACK_FADE_S=4;                  // seconds. PLACEHOLDER until the owner times one lap around a building on the 8 x 8 maze: put that number here.
                                        //   Estimate: a lap is 4 sides x 24 game pixels = 96 pixels, plus the braking and turning at 4 corners. The starbuggy
