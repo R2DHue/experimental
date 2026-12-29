@@ -4,6 +4,8 @@
 //   ?maze=N                N x N buildings (default 8; supports 2..24, e.g. ?maze=9)
 //   ?look=blue|black|night color palette (default blue)
 //   ?seed=N                deterministic PRNG seed
+//   ?dummies=1             Phase 2 debug scaffolding: stationary target dummies
+//   ?hitboxes=1            draw exact collision geometry, missile sweeps & contact highlights
 
 import { createState, FIXED_DT } from './sim/state.js';
 import { step } from './sim/step.js';
@@ -20,11 +22,13 @@ function readParams() {
   const look = sp.get('look') || 'blue';
   const seedRaw = sp.get('seed');
   const seed = seedRaw !== null ? (parseInt(seedRaw, 10) >>> 0) : 0x57a8b099;
-  return { mazeSize, look, seed };
+  const dummies = sp.get('dummies') === '1';
+  const hitboxes = sp.get('hitboxes') === '1';
+  return { mazeSize, look, seed, dummies, hitboxes };
 }
 
 function setupStageCanvas(worldW, worldH) {
-  // Hide legacy 6502 canvases and coin/start buttons (Phase 1 starts directly on the maze)
+  // Hide legacy 6502 canvases and coin/start buttons (native engine starts directly on the maze)
   for (const id of ['c', 'cw', 'fx', 'coin', 'start', 'start2']) {
     const el = document.getElementById(id);
     if (el) el.style.display = 'none';
@@ -128,10 +132,18 @@ async function boot() {
 
   const input = createInputManager(() => audio.unlock());
 
-  // Expose read-only inspection handle for automated tests and debugging.
+  // Expose inspection handle for automated tests and debugging.
   window.__starbuggyEngine = {
     getState: () => state,
-    version: 'phase-1',
+    setHitboxes: (on) => { state.hitboxes = !!on; },
+    stepOnce: (inp) => {
+      step(state, inp || input.poll(), FIXED_DT);
+      audio.handleEvents(state.events);
+      renderer.render(state, 1);
+      return state;
+    },
+    renderNow: (alpha = 1) => renderer.render(state, alpha),
+    version: 'phase-2',
   };
 
   let lastTime = performance.now();

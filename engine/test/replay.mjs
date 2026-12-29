@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-// Headless determinism & movement-rules replay harness for engine/sim/.
+// Headless determinism & movement/weapon replay harness for engine/sim/.
 // Runs the pure simulation in Node with zero browser, zero DOM, zero WebGL.
 // Proves:
-//   1. Identical seed + identical input log -> identical SHA-256 final state hash.
+//   1. Identical seed + identical input log -> identical SHA-256 final state hash (with missiles & dummies).
 //   2. Straight speed matches 75.0 game units/sec.
 //   3. Buffered intersection turning snaps cleanly onto the perpendicular road.
 //   4. Outer corner auto-turn keeps the car moving without leaving the playfield.
@@ -21,7 +21,7 @@ const EMPTY = {
   brakePressed: false, pausePressed: false,
 };
 
-// Scripted 6-second driving session covering every Phase 1 rule.
+// Scripted 6-second driving + firing session covering Phase 1 & Phase 2 rules.
 function inputForTick(t) {
   const inp = { ...EMPTY };
   if (t >= 10 && t < 35) inp.up = true;           // buffered turn UP before intersection
@@ -30,11 +30,15 @@ function inputForTick(t) {
   else if (t === 180) inp.brakePressed = true;    // release emergency brake
   else if (t >= 185 && t < 260) inp.left = true;  // drive to left border & corner
   else if (t >= 260 && t < 340) inp.up = true;    // climb left border to top-left corner
+
+  if ((t >= 2 && t < 8) || (t >= 190 && t < 220)) {
+    inp.fire = true;
+  }
   return inp;
 }
 
 function runReplay(mazeSize, seed, ticks = 360) {
-  const state = createState({ mazeSize, seed });
+  const state = createState({ mazeSize, seed, dummies: true });
   const eventsLog = [];
   for (let t = 0; t < ticks; t++) {
     step(state, inputForTick(t), FIXED_DT);
@@ -52,11 +56,12 @@ for (const n of [8, 9]) {
   assert.strictEqual(runA.hash, runB.hash, `Non-deterministic state on ${n}x${n}!`);
   assert.ok(runA.eventsLog.some((e) => e.type === 'skidStart'), `Expected skidStart on ${n}x${n}`);
   assert.ok(runA.eventsLog.some((e) => e.type === 'brakeStop'), `Expected brakeStop on ${n}x${n}`);
-  // Bounds check
+  assert.ok(runA.eventsLog.some((e) => e.type === 'missileFire'), `Expected missileFire on ${n}x${n}`);
+  assert.ok(runA.eventsLog.some((e) => e.type === 'dummyHit'), `Expected dummyHit on ${n}x${n}`);
   const { car, maze } = runA.state;
   assert.ok(car.x >= maze.minRoad && car.x <= maze.maxRoad, 'Car X out of bounds');
   assert.ok(car.y >= maze.minRoad && car.y <= maze.maxRoad, 'Car Y out of bounds');
-  console.log(`PASS determinism ${n}x${n}: hash=${runA.hash.slice(0, 16)}... pos=(${car.x.toFixed(2)}, ${car.y.toFixed(2)}) dir=${car.dir} events=${runA.eventsLog.map(e=>e.type).join(',')}`);
+  console.log(`PASS determinism ${n}x${n}: hash=${runA.hash.slice(0, 16)}... pos=(${car.x.toFixed(2)}, ${car.y.toFixed(2)}) dir=${car.dir} events=${runA.eventsLog.length}`);
 }
 
 // 2. Exact straight-line speed check (1.0 second = 60 ticks = 75.0 game units)

@@ -81,20 +81,50 @@ All simulation coordinates are in **game units**, independent of screen pixels o
 
 ---
 
-## 4. Missiles & Unified Weapons (Phase 2 — Stub)
+## 4. Missiles & Unified Weapons (Phase 2 — Complete)
 
-- **All missiles are created equal:** Every player missile lives in a single `state.missiles[]` array. There is no distinction between a "primary" missile and "extra" missiles; every enemy, hatched alien, and wall responds identically to every missile in a volley.
-- **Continuous volley:** Holding `FIRE` emits evenly spaced missiles in the car's facing direction.
-- **Four-Way Pill:** While active, firing launches missiles in all four cardinal directions simultaneously.
-- **Swept motion:** Missiles test along the full segment from `prevPos` to `currPos` each tick so fast missiles can never skip through an enemy or alien.
+### Measured Baseline (from running v217 in headless Chromium)
+- Missile speed: `gSpeed` converges to `~2.77` game units per 60 Hz frame (`166.2` game units/sec, ~`2.2×` car cruise speed) -> standardized to `165.0` game units/sec (`2.75` game units per 60 Hz step).
+- Nose-to-nose spacing in a continuous straight-road stream: measured median `8.0` game units (average `8.14` game units).
+- Quick tap volley: `4` total missiles (1 immediate + 3 follow-up shots) when `FIRE` is tapped briefly; holding `FIRE` sustains an unbroken stream with no artificial cap beyond the playfield borders (up to ~`25` simultaneous missiles along one full 8×8 road).
+- Drawn dimensions: `6.0` game units long (tail to nose) × `3.0` game units wide, cycling through the 13-color StarBuggy shot palette.
+
+### Rules
+1. **All missiles are created equal:** Every player missile lives in one unified `state.missiles[]` array. There is no "primary ROM missile" vs. "extra JS missile" split; every target, building, and border responds identically to every missile in the pool.
+2. **Spawn & direction:** Missiles spawn `4.2` game units ahead of the StarBuggy's center (at the nose) and travel in the car's facing direction at launch (`up`, `down`, `left`, `right`). Turning the car never bends or flips missiles already in flight. Firing works while driving, braking, or stopped at a border.
+3. **Stream spacing & cadence:**
+   - A fresh press of `FIRE` launches immediately and queues a `4`-missile volley.
+   - Holding `FIRE` launches the next missile whenever the previous forward missile on the same road line is `>= 8.0` game units ahead of the spawn point (falling back to a `5`-tick = `0.083 s` cadence immediately after turning a corner or when no lead missile is ahead).
+4. **Four-Way Pill support:** While `state.fourWayTimer > 0`, each launch slot emits missiles in all four cardinal directions simultaneously into the same `state.missiles[]` pool.
+5. **Walls & outer border:** A missile terminates cleanly at the exact contact point when its swept rectangle touches any building face or the inner playfield border `[0, maze.innerSize]`.
+6. **Rendering & audio:** All active missiles render in a single WebGL 2 `drawArraysInstanced` call. Firing emits `fireStart` / `fireStop` / `missileFire` events that play `sounds/pewpew.wav` through the Web Audio layer (with trailing silence trimmed so held fire loops seamlessly).
 
 ---
 
-## 5. Collision Detection — The Touch Rule (Phase 2 — Stub)
+## 5. Collision Detection — The Touch Rule (Phase 2 — Complete)
 
-- **Rule:** Two adversarial objects collide if and only if their **actual drawn shapes** touch at their **actual drawn positions**, including corner-to-corner diagonal pixel contact. Any visible gap of even one pixel is a miss.
-- **Fair on both sides:** Applies identically to player-vs-enemy, player-vs-alien, and missile-vs-enemy/alien. No 8×8 character-cell approximations, no empty paired cells, and no position lag between rendering and hit testing.
-- **Debug view:** A URL/debug switch (`?hitboxes=1`) draws the exact collision shapes on screen so fairness can be inspected visually.
+### The Touch Rule
+- **Rule:** Two adversarial objects collide if and only if their **actual drawn shapes** touch at their **actual drawn positions**, including corner-to-corner diagonal contact (e.g., two squares meeting only at a single vertex). Any gap at all—even a tiny sub-unit gap—is a miss.
+- **Fair on both sides:** Applies identically to player-vs-enemy, player-vs-alien, missile-vs-enemy, missile-vs-alien, and missile-vs-building/border. There are no 8×8 character-cell approximations, no empty paired cells, and no oversized bounding boxes around pointy shapes.
+
+### Exact Implementation (`engine/sim/collide.js`)
+1. **Single source of truth for geometry:** `tools/bake_shapes.mjs` emits both the GPU meshes (`engine/assets/shapes.json`) and the exact normalized `[-0.5, 0.5]` collision shapes (`engine/sim/collision_shapes.js`):
+   - Pixel-art shapes (StarBuggy `car_48.png`) are merged across all opaque pixels into exact minimal axis-aligned rectangles (`25` rects per wheel frame).
+   - Curved SVG shapes (`svg/enemy_pursuing_red.svg`) use their exact rendered triangles (`103` triangles).
+   - Instanced missiles use their exact drawn rectangle (`6.0 × 3.0` oriented along travel direction).
+2. **Closed-interval tests:**
+   - AABB vs. AABB uses `<=` / `>=` (strict `<` rejection), so shared edges and single-vertex corners return `true`.
+   - AABB vs. Triangle and Triangle vs. Triangle use exact closed-interval 2D Separating Axis Theorem (SAT).
+   - Cardinal orientations (`0°`, `±90°`, `180°`) snap `sin`/`cos` to exact integers `{-1, 0, 1}` so rotated pixel rects have zero floating-point drift. Arbitrary angles and `flipX`/`flipY` are also supported.
+3. **Swept missile collision (zero tunneling):**
+   - Each missile sweeps continuously from `(prevX, prevY)` to `(nextX, nextY)` using exact Minkowski-sum slab tests (vs. rects) and exact 5-axis continuous SAT (vs. triangles), returning the earliest time of impact `t ∈ [0, 1]`.
+   - Fast missiles can never skip through thin targets, and every hit snaps the missile to its exact first-contact position `P(t)`.
+4. **Guaranteed drawn-vs-sim agreement at contact:**
+   - During normal flight, render interpolation `lerp(prev, curr, alpha)` keeps visual lag strictly under 1 sim tick (`< 16.67 ms`), never the multi-hop glide lag of the old engine.
+   - On the tick of contact, the simulation snaps the colliding objects' positions to exact contact and sets `prevX = x, prevY = y` on stopped/hit objects (and records exact contact snapshots for missiles), so `lerp(prev, curr, alpha) === simPos` for all `alpha ∈ [0, 1)`. Drawn shapes and collision shapes agree bit-for-bit at contact.
+5. **Debug verification switches:**
+   - `?hitboxes=1` draws every object's exact collision geometry (car rects in cyan, enemy/dummy triangles in lime, missile rects in yellow, missile sweep segments in orange) and highlights touching pairs in magenta/white with a contact crosshair.
+   - `?dummies=1` spawns Phase 2 stationary target dummies (test scaffolding using the baked `enemy_pursuing_red.svg` art; replaced by full enemies in Phase 4) that flash and vanish on missile contact and stop the car on car contact.
 
 ---
 

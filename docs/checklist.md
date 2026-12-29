@@ -10,8 +10,8 @@ This is the master inventory of every gameplay, visual, audio, input, and UI sys
 | Owned by **native JS** today (may still read ROM state) | **32** |
 | Owned by **ROM + hook** today | **17** |
 | Owned by **ROM** only today | **7** |
-| **Done in new engine (Phase 1)** | **11** |
-| Remaining for Phases 2–6 | **45** |
+| **Done in new engine (Phases 1–2)** | **17** |
+| Remaining for Phases 3–6 | **39** |
 
 ---
 
@@ -45,10 +45,10 @@ This is the master inventory of every gameplay, visual, audio, input, and UI sys
 
 | Feature / Behavior | Owner Today | New Engine Status | Target Stage |
 |---|---|---|---|
-| Primary player missile (movement, speed, wall stop) | ROM + hook | not started | Phase 2 |
-| Extra missiles (continuous evenly-spaced stream while FIRE held) | native JS (writes ROM) | not started | Phase 2 |
-| Unified "all missiles are created equal" list (every missile hits every target) | not unified today | not started | Phase 2 |
-| Four-Way Pill missile streams (simultaneous 4-direction fire + blink indicator) | native JS | not started | Phase 2 |
+| Primary player missile (movement, speed, wall stop) | ROM + hook | **done** | Phase 2 |
+| Extra missiles (continuous evenly-spaced stream while FIRE held) | native JS (writes ROM) | **done** | Phase 2 |
+| Unified "all missiles are created equal" list (every missile hits every target) | not unified today | **done** | Phase 2 |
+| Four-Way Pill missile streams (simultaneous 4-direction fire + blink indicator) | native JS | started (4-way fire wired; pill pickup in Phase 3) | Phase 3 |
 | Mines (lay up to 3 mines, X-sheet animation, mine pips UI, enemy/alien trap) | native JS | not started | Phase 3 |
 | Hyperspace jump (smooth warp canvas effect, safe teleport, cooldown/button) | native JS (freezes ROM) | not started | Phase 3 |
 
@@ -56,13 +56,13 @@ This is the master inventory of every gameplay, visual, audio, input, and UI sys
 
 | Feature / Behavior | Owner Today | New Engine Status | Target Stage |
 |---|---|---|---|
-| Touch-Rule shape-vs-shape collision (drawn shapes touching, incl. corner-to-corner; any gap = miss) | not in old engine | not started | Phase 2 |
-| Swept segment missile collision (no tunneling through targets) | not in old engine | not started | Phase 2 |
-| Car vs. regular enemy collision | ROM + hook (`carTouchesEnemy`) | not started | Phase 2 |
-| Car vs. hatched alien (Spectar) collision | ROM (8×8 cell test) | not started | Phase 2 |
-| Car vs. extra alien collision | native JS | not started | Phase 2 |
-| Missile vs. enemy & hatched alien collision | ROM + hook (8×8 cell test) | not started | Phase 2 |
-| Hit-area debug overlay switch (`?hitboxes=1`) | not in old engine | not started | Phase 2 |
+| Touch-Rule shape-vs-shape collision (drawn shapes touching, incl. corner-to-corner; any gap = miss) | not in old engine | **done** | Phase 2 |
+| Swept segment missile collision (no tunneling through targets) | not in old engine | **done** | Phase 2 |
+| Car vs. regular enemy collision | ROM + hook (`carTouchesEnemy`) | engine ready (dummy-tested; enemies in Phase 4) | Phase 4 |
+| Car vs. hatched alien (Spectar) collision | ROM (8×8 cell test) | engine ready (aliens in Phase 4) | Phase 4 |
+| Car vs. extra alien collision | native JS | engine ready (aliens in Phase 4) | Phase 4 |
+| Missile vs. enemy & hatched alien collision | ROM + hook (8×8 cell test) | engine ready (dummy-tested; enemies/aliens in Phase 4) | Phase 4 |
+| Hit-area debug overlay switch (`?hitboxes=1`) | not in old engine | **done** | Phase 2 |
 
 ## 5. Regular Enemies & AI
 
@@ -114,8 +114,8 @@ This is the master inventory of every gameplay, visual, audio, input, and UI sys
 | Feature / Behavior | Owner Today | New Engine Status | Target Stage |
 |---|---|---|---|
 | Legacy sound-port decoder (`$5200/$5201`) replaced by direct event-driven Web Audio | ROM | started (Phase 1 stub + skid) | Phase 5 |
-| Direct WAV/MP3/M4A sound effects (shot, explosions, alien screech/death throes, reverse skid, locomotion loop, coin, alarms, fanfares, voice lines) | native JS | started (skid wired) | Phase 5 |
+| Direct WAV/MP3/M4A sound effects (shot, explosions, alien screech/death throes, reverse skid, locomotion loop, coin, alarms, fanfares, voice lines) | native JS | started (skid, pewpew, enemy_hit wired) | Phase 5 |
 | On-screen touch controls (4-way D-pad/joystick, FIRE, HYPER, MINE) | native JS | **done** (wired in Phase 1) | Phase 1 |
 | Keyboard controls (Arrows/WASD, Space/J, H/Shift, M, B, P, 5, 1/2) & Xbox Gamepad API | native JS (keyboard only) | **done** (keyboard + gamepad) | Phase 1 |
-| URL switches & settings (`?engine=new`, `?maze=N`, `?look=...`, `?claim=0`, `?dbg`, `?snd`, pause, mute) | native JS | started (`engine`, `maze`, `look`, `seed`) | Phase 5 |
+| URL switches & settings (`?engine=new`, `?maze=N`, `?look=...`, `?claim=0`, `?dbg`, `?snd`, pause, mute) | native JS | started (`engine`, `maze`, `look`, `seed`, `dummies`, `hitboxes`) | Phase 5 |
 | Final ROM, 6502 CPU emulator & hook deletion + clean-code audit | ROM | not started | Phase 6 |
