@@ -2247,6 +2247,7 @@ function bldSprite(f,crisp){ // one picture at exactly 14 game pixels (14*FXS ca
 }
 function drawBuildings(){ // called with the overlay at 1:1 canvas pixels, before anything else
   if(!bldOK||!boardUp())return;
+  if(BUILDING_CLAIM_ON)return; // v216: while buildings can be claimed, the roofs show the dot circles instead of the picture tops
   const v=m.vram,S=14*FXS,hyp=warpFrameNow()>=0;
   for(let i=0;i<1024;i++){
     const t0=v[i];if(t0!==0xba&&t0!==0x8c)continue;const r=i>>5,c=i&31; // $8C: an emptied Spectar nest - the game leaves it showing that after he comes out
@@ -2272,8 +2273,9 @@ function drawFx(){
   if((fitTick++&31)===0)fitFx();
   {const now=performance.now();if(!paused&&!(frozen&&(frozen.type==='death'||frozen.type==='blink')))animT+=Math.min(100,now-animLast);animLast=now;} // animation clock: real time, so it runs at the same speed on 60 Hz and 120 Hz screens, and stops while paused
   fx.setTransform(1,0,0,1,0,0);fx.clearRect(0,0,fxc.width,fxc.height);
-  drawFrame();drawBuildings();drawNest();extraNests();
+  drawFrame();drawBuildings();if(BUILDING_CLAIM_ON)claimDrawRoofs();drawNest();extraNests(); // v216: claimDrawRoofs - the dot circles on the roofs
   drawBrakeMarks(); // v212: burned rubber, under everything
+  if(BUILDING_CLAIM_ON)claimDrawTracks(); // v216: the pink tire tracks of a lap around a building
   drawMines(); // v144: under everything that moves
   drawPill();  // v145: the four-way pill, on the road
   drawHuman();
@@ -5271,6 +5273,7 @@ let romB1Prev=0,romB1Drop=-1e9;
 au.romHitOK=()=>frameNo-romB1Drop<=ROM_HIT_WINDOW;
 function step(){
   if(DBG_LOG)dbgFrame=frameNo;
+  if(BUILDING_CLAIM_ON)claimTick(); // v216: follows the starbuggy around the buildings
   playerExplosionTick();enemyBoomTick();m.noBlocky=PLAYER_EXPLOSION_HIDE_GAME_BLOCKS;
   // v145 (the owner): the Hyperspace wait counts down only while the board is really in play - not on GET READY, bonus or game over screens,
   // not during a death or any other hold - and it is ready again the moment a starbuggy starts on a board: a new screen, or the same
@@ -5912,6 +5915,265 @@ for(const el of [pad,document.getElementById('dpad'),document.getElementById('fi
   el.addEventListener('touchstart',e=>{if(e.cancelable)e.preventDefault();},{passive:false});
 document.addEventListener('selectionchange',()=>{const g=getSelection();if(g&&g.rangeCount&&!g.isCollapsed)g.removeAllRanges();}); // and if a selection appears anyway, drop it
 document.addEventListener('touchmove',e=>e.preventDefault(),{passive:false});
+// ==================== v216: CLAIM THE BUILDING - tire tracks around a building, and the dot picture on its roof ====================
+// (the owner: "You have to drive around all 360° of the building in a single motion. If you get waylaid somehow and deviate from the
+// encirclement process, the uncompleted tracks you've laid evaporate and you have to start over." Like Make Trax, except the paint -
+// the starbuggy's tire tracks - is not permanent: incomplete tracks evaporate.)
+//
+// HOW IT WORKS: every building's roof shows a grid of empty outlined circles. The starbuggy's path is followed in maze coordinates (which
+// road it is on, and where between two crossings). Driving along one side of a building starts a lap; the first corner turned decides which
+// of the two buildings beside that road is being circled (turning keeps that building on the inside). From then on the lap belongs to that
+// one building: going straight on past a corner, turning the other way, or reversing breaks it, and its tracks evaporate. Coming back to the
+// starting point after all four sides, still in the same motion, claims the building: its circles fill with the colors of a dot-mosaic
+// picture (a 6 x 6 crop of the Mona Lisa's face, made from the public-domain painting), sweeping out from the center, a points popup flies
+// up to the score, and a short sound plays. A claimed roof stays revealed for the rest of the screen.
+// The tire tracks are the old dormant tire-track look (CAR_TRAIL, two dashed tread lines), now pink and kept for the whole lap.
+// Everything is behind BUILDING_CLAIM_ON; with it off (or ?claim=0) the game is exactly as before.
+const BUILDING_CLAIM_ON=(()=>{const q=location.search.match(/[?&]claim=([01])(?!\d)/);if(q)return q[1]==='1';return true;})(); // master switch. ?claim=0 turns it off, ?claim=1 on
+// ---- THE FADE TIME ----
+const TRACK_FADE_S=4;                  // seconds. PLACEHOLDER until the owner times one lap around a building on the 8 x 8 maze: put that number here.
+                                       //   Estimate: a lap is 4 sides x 24 game pixels = 96 pixels, plus the braking and turning at 4 corners. The starbuggy
+                                       //   drives about 60-80 pixels a second (1 pixel a tick at normal speed, up to 2 at top speed, 60 ticks a second), so a
+                                       //   clean lap takes roughly 1.5-2.5 seconds; 4 leaves room for slower touch steering.
+                                       //   What it does: tracks of a lap that was broken (or finished) evaporate, fading from full to gone over TRACK_FADE_S seconds.
+                                       //   A lap still in progress keeps its tracks fully visible, but if the lap is not closed within TRACK_FADE_S seconds of its
+                                       //   start, it counts as too slow: the lap is lost and its tracks evaporate the same way.
+const TRACK_COLOR='#FF4FA8';           // tire-track color: bright pink. Green alternative: '#39FF14' (or '#3CFF6E')
+const TRACK_ALPHA=0.95;                // how solid the tracks are while fresh (0-1)
+const CLAIM_POINTS=1000;               // points for claiming a building (a multiple of 10, like every score)
+const CLAIM_SHARED_SIDES=false;        // false = each building needs its own complete lap (a side driven while circling a neighbor does not count for it).
+                                       //   true = a claimed building's four sides also count as painted for the neighbors that share them, for the rest of the screen;
+                                       //   a neighbor whose four sides are all painted that way is claimed too
+const CLAIM_SOUND='vanishPop';         // sound when a building is claimed (an existing one: sounds/pop.wav, 0.26 s). '' = none
+const CLAIM_REVEAL_S=0.4;              // seconds for the dots to fill in, from the center outward
+const CLAIM_DOTS=6;                    // dots across and down on each roof
+const CLAIM_TURN_SLACK=3;              // game pixels past a crossing within which a turn still counts as made at that crossing
+const CLAIM_RING_COLOR='rgba(70,55,0,0.85)'; // outline of the empty circles on an unclaimed roof
+const CLAIM_RING_WIDTH=0.45;           // that outline's thickness, in game pixels
+// the dot picture: 6 x 6 colors, row by row from the top left. Made from mona.jpg (public domain), square crop of the face (30%-72% across,
+// 6%-34% down), each dot the average of its patch in linear light (how the eye mixes light), contrast pushed 35% so the face reads at this size.
+const CLAIM_MOSAIC=[
+  '#7E8F56','#818B55','#737C52','#717D52','#7A8F5F','#7C8F5B',
+  '#98A36A','#92763C','#91682A','#000000','#454E34','#8C9C69',
+  '#8B885F','#E9BF68','#EBC160','#81571D','#000000','#728259',
+  '#6E5C41','#C6994D','#BE8F41','#94682F','#000016','#002D2F',
+  '#492027','#E2B460','#D4A656','#AC7E39','#00002D','#001B32',
+  '#100026','#B2813E','#AE7D3A','#714421','#00002A','#000032'];
+const CLAIM_N=MAZE_BUILDINGS, CLAIM_SIDE=24, CLAIM_LAP=4*CLAIM_SIDE;
+const claimClaimed=new Map();   // "br,bc" -> animT when claimed (br, bc: building row and column, 0 at the top left)
+const claimShared=new Set();    // CLAIM_SHARED_SIDES: sides painted by a claimed neighbor, "H,r,c" / "V,r,c"
+const claimGroups=[];           // track groups: {pts:[{x,y,gx,gy}], state:'live'|'fade'|'done', fadeT0, alpha0}
+let claimLap=null;              // the lap in progress (see claimStartLap)
+let claimPrev=null;             // last starbuggy position seen: {x,y}
+let claimHead=null;             // [dx,dy] in maze coordinates: the way it is moving (x to the right, y down)
+let claimRun=null;              // the straight run under way: {sx,sy,x,y,t0,group,counted}
+let claimWasBoard=false, claimBreakWhy='', claimAt=null, claimLeft=null; // claimLeft: the crossing it last left going straight, and how far it has gone since // claimAt: the crossing the starbuggy is standing on, if any
+const claimDbg={claims:0,breaks:[],laps:0};
+function claimMaze(x,y){return [(216-x)/CLAIM_SIDE,(216-y)/CLAIM_SIDE];} // hardware x/y (count from the right and bottom) -> maze coordinates, in road spacings
+const claimInt=(v,t=1e-6)=>Math.abs(v-Math.round(v))<t;
+function claimNewGroup(){const g={pts:[],state:'live',fadeT0:0,alpha0:1};claimGroups.push(g);return g;}
+function claimFadeGroup(g,why){if(!g||g.state!=='live')return;g.state='fade';g.fadeT0=animT;g.alpha0=1;}
+function claimAddPoint(g,x,y){if(!g)return;const [gx,gy]=claimMaze(x,y),L=g.pts,p=L[L.length-1];if(p&&p.x===x&&p.y===y)return;
+  if(p&&Math.abs(p.x-x)+Math.abs(p.y-y)>8)L.push({x:p.x,y:p.y,gx:p.gx,gy:p.gy,gap:true}); // never join two separate strokes
+  L.push({x,y,gx,gy});}
+// ---- the lap logic, in maze coordinates: gx 0..N from the left, gy 0..N from the top, 1 = one road spacing (24 game pixels) ----
+const claimNear=(v)=>Math.abs(v-Math.round(v))<0.02; // within half a game pixel of a whole number
+const claimCross=(gx,gy)=>claimNear(gx)&&claimNear(gy);  // at a crossing of two roads
+function claimBreak(why){ // the lap (or the side driven so far) is given up: its tracks start evaporating, progress is reset
+  if(claimLap){claimFadeGroup(claimLap.group);claimDbg.breaks.push(why+' @'+claimMaze(m.ram[0x1c],m.ram[0x1d]).map(v=>v.toFixed(2)).join('/')+' prog '+claimLap.prog.toFixed(1));claimLap=null;}
+  else if(claimRun&&claimRun.group)claimFadeGroup(claimRun.group);
+  claimRun=null;claimBreakWhy=why;}
+function claimResetAll(){claimLap=null;claimRun=null;claimPrev=null;claimHead=null;claimAt=null;claimGroups.length=0;claimClaimed.clear();claimShared.clear();}
+function claimNewRun(gx,gy){claimRun={sx:gx,sy:gy,t0:animT,group:null};}
+function claimBuildingFor(h,turn,cx,cy,gx,gy){ // which building is circled by arriving at crossing (cx,cy) heading h and turning 'turn' (+1 clockwise, -1 counter)
+  // look at a point on the road just before the crossing; the building on the inside of the turn is the one being circled
+  const px=cx-h[0]*0.5, py=cy-h[1]*0.5;
+  const [ix,iy]=turn>0?[-h[1],h[0]]:[h[1],-h[0]]; // the inside: right of the heading for clockwise, left for counter-clockwise
+  const bx=px+ix*0.5, by=py+iy*0.5; // a point inside that building
+  const b=[Math.floor(by+1e-6),Math.floor(bx+1e-6)];
+  if(b[0]<0||b[1]<0||b[0]>=CLAIM_N||b[1]>=CLAIM_N)return null;
+  return b;}
+function claimOnPerimeter(b,gx,gy){ // is (gx,gy) on one of the four roads around building b?
+  const e=0.02,[r,c]=b;
+  if(claimNear(gy)&&(Math.abs(gy-r)<e||Math.abs(gy-r-1)<e)&&gx>c-e&&gx<c+1+e)return true;
+  if(claimNear(gx)&&(Math.abs(gx-c)<e||Math.abs(gx-c-1)<e)&&gy>r-e&&gy<r+1+e)return true;
+  return false;}
+function claimPerimS(b,gx,gy){ // distance around building b, clockwise from its top-left corner, in game pixels (0..96)
+  const S=CLAIM_SIDE,[r,c]=b,e=0.02;
+  if(Math.abs(gy-r)<e)return (gx-c)*S;             // top side
+  if(Math.abs(gx-c-1)<e)return S+(gy-r)*S;         // right side
+  if(Math.abs(gy-r-1)<e)return 2*S+(c+1-gx)*S;     // bottom side
+  return 3*S+(r+1-gy)*S;}                          // left side
+function claimSideKeys(b){const [r,c]=b;return ['H,'+r+','+c,'H,'+(r+1)+','+c,'V,'+r+','+c,'V,'+r+','+(c+1)];}
+function claimWin(b,shared){
+  const key=b[0]+','+b[1];if(claimClaimed.has(key))return;
+  claimClaimed.set(key,animT);claimDbg.claims++;
+  if(!shared)for(const g of claimGroups)if(g.state==='live'){g.state='done';g.fadeT0=animT;} // claimed: its tracks fade away
+  const p=activeIdx();
+  if(CLAIM_POINTS>0){scoreCredit(p,CLAIM_POINTS,'building claimed');pointsPop(p,CLAIM_POINTS,24+24*b[1],40+24*b[0],1.0);}
+  if(CLAIM_SOUND&&au.has(CLAIM_SOUND))au.sample(CLAIM_SOUND);
+  dbg('claim','building '+key+(shared?' (shared sides)':''));
+  if(CLAIM_SHARED_SIDES){for(const k of claimSideKeys(b))claimShared.add(k);
+    for(let r=0;r<CLAIM_N;r++)for(let c=0;c<CLAIM_N;c++){if(claimClaimed.has(r+','+c))continue;if(claimSideKeys([r,c]).every(k=>claimShared.has(k)))claimWin([r,c],true);}}
+}
+function claimAdvance(gx,gy){ // moved to (gx,gy): add the distance driven around the building; back at the start = claimed
+  const L=claimLap;if(!L)return;
+  const s=claimPerimS(L.b,gx,gy),sp=claimPerimS(L.b,L.last[0],L.last[1]);
+  let d=L.turn>0?s-sp:sp-s;d=((d%CLAIM_LAP)+CLAIM_LAP)%CLAIM_LAP;
+  if(d>CLAIM_SIDE*1.5)return;
+  L.prog+=d;L.last=[gx,gy];
+  if(L.prog>=CLAIM_LAP-0.05){const b=L.b;claimLap=null;claimWin(b);claimNewRun(gx,gy);}
+}
+function claimTurn(d,cx,cy){ // left a crossing at (cx,cy), arriving heading claimHead, now heading d
+  const h=claimHead;if(!h){claimNewRun(cx,cy);return;}
+  const cross=h[0]*d[1]-h[1]*d[0],dot=h[0]*d[0]+h[1]*d[1];
+  if(dot<0||cross===0){claimBreak('reversed');claimNewRun(cx,cy);return;}
+  const turn=cross>0?1:-1,b=claimBuildingFor(h,turn,cx,cy);
+  if(claimLap){
+    const L=claimLap;
+    if(turn!==L.turn){claimBreak('turned the other way');claimNewRun(cx,cy);return;}
+    if(!b||b[0]!==L.b[0]||b[1]!==L.b[1]){claimBreak('turned away from the building');claimNewRun(cx,cy);return;}
+    return; // kept circling the same building
+  }
+  // no lap yet: this first turn decides which building is being circled; the side driven up to here counts
+  if(!b){claimNewRun(cx,cy);return;}
+  const R=claimRun||{sx:cx,sy:cy,t0:animT,group:null};
+  const g=R.group||claimNewGroup();
+  const s0=claimPerimS(b,R.sx,R.sy),sc=claimPerimS(b,cx,cy);
+  let prog=turn>0?sc-s0:s0-sc;prog=((prog%CLAIM_LAP)+CLAIM_LAP)%CLAIM_LAP;
+  claimLap={b,turn,s0,prog,last:[cx,cy],group:g,t0:R.t0};claimDbg.laps++;
+  claimRun={sx:cx,sy:cy,t0:animT,group:g};
+}
+function claimStraightCross(cx,cy){ // went straight through crossing (cx,cy)
+  if(claimLap){
+    if(claimLap.prog>=CLAIM_LAP-0.05)return;
+    claimBreak('went straight past a corner');claimNewRun(cx,cy);return;}
+  // no lap: the side driven so far did not begin a circle; a new side starts here
+  if(claimRun&&claimRun.group)claimFadeGroup(claimRun.group);
+  claimNewRun(cx,cy);
+}
+function claimTick(){ // once per game frame (called at the top of step)
+  if(!BUILDING_CLAIM_ON)return;
+  const up=boardUp();
+  if(!up){if(claimWasBoard)claimResetAll();claimWasBoard=false;return;}
+  if(!claimWasBoard){claimResetAll();claimWasBoard=true;}
+  const now=animT;
+  for(let i=claimGroups.length-1;i>=0;i--){const g=claimGroups[i];
+    if((g.state==='fade'||g.state==='done')&&now-g.fadeT0>=TRACK_FADE_S*1000)claimGroups.splice(i,1);}
+  const pc=m.mol&15;
+  if(pc>=8||(frozen&&frozen.type==='hyper')||m.hideP){ // killed, or hyperspace: the lap is broken
+    if(claimLap||(claimRun&&claimRun.group))claimBreak(frozen&&frozen.type==='hyper'?'hyperspace':'starbuggy lost');
+    claimPrev=null;claimHead=null;claimRun=null;claimAt=null;return;}
+  if(frozen)return;
+  const x=m.ram[0x1c],y=m.ram[0x1d],[gx,gy]=claimMaze(x,y);
+  if(!claimPrev){claimPrev={x,y};claimNewRun(gx,gy);claimHead=null;claimAt=claimCross(gx,gy)?[Math.round(gx),Math.round(gy)]:null;return;}
+  const px=claimPrev.x,py=claimPrev.y;
+  if(x===px&&y===py){claimSlowCheck(now);return;}
+  if(Math.abs(x-px)+Math.abs(y-py)>8){claimBreak('jumped');claimPrev={x,y};claimHead=null;claimNewRun(gx,gy);claimAt=null;return;}
+  claimPrev={x,y};
+  const [pgx,pgy]=claimMaze(px,py);
+  const d=x!==px?[x>px?-1:1,0]:[0,y>py?-1:1];
+  if(claimAt){ // it was standing on a crossing: see how it leaves
+    if(claimHead&&(d[0]!==claimHead[0]||d[1]!==claimHead[1]))claimTurn(d,claimAt[0],claimAt[1]);
+    else if(claimHead)claimStraightCross(claimAt[0],claimAt[1]);
+    claimLeft={c:claimAt,dist:0};
+    claimAt=null;
+  }else if(claimHead&&(d[0]!==claimHead[0]||d[1]!==claimHead[1])){
+    // changed direction away from a crossing. The game sometimes turns a pixel or two past the crossing, so a turn made within
+    // CLAIM_TURN_SLACK pixels after leaving a crossing still counts as a turn at that crossing; anything else is a reversal.
+    const since=claimLeft;
+    if(since&&since.dist<=CLAIM_TURN_SLACK&&!(claimHead[0]===-d[0]&&claimHead[1]===-d[1]))claimTurn(d,since.c[0],since.c[1]);
+    else{claimBreak('reversed');claimNewRun(pgx,pgy);}
+    claimLeft=null;
+  }
+  claimHead=d;
+  if(claimLeft&&!claimAt){claimLeft.dist+=Math.abs(x-px)+Math.abs(y-py);if(claimLeft.dist>CLAIM_TURN_SLACK+1)claimLeft=null;}
+  // crossings passed straight through between the previous and the current position (not landing exactly on one: that is judged on leaving)
+  {const horiz=d[0]!==0,a=horiz?pgx:gx, a0=horiz?pgx:pgy, b0=horiz?gx:gy;
+   if(horiz?claimNear(gy):claimNear(gx)){
+     const lo=Math.min(a0,b0),hi=Math.max(a0,b0);
+     for(let k=Math.floor(lo)+1;k<=Math.ceil(hi)-1+1e-9;k++){
+       if(k>lo+1e-6&&k<hi-1e-6){const cx=horiz?k:Math.round(gx),cy=horiz?Math.round(gy):k;claimStraightCross(cx,cy);}
+     }
+   }}
+  if(claimCross(gx,gy))claimAt=[Math.round(gx),Math.round(gy)];
+  // tracks
+  if(claimLap){claimAddPoint(claimLap.group,px,py);claimAddPoint(claimLap.group,x,y);}
+  else if(claimRun){if(!claimRun.group)claimRun.group=claimNewGroup();claimAddPoint(claimRun.group,px,py);claimAddPoint(claimRun.group,x,y);}
+  if(claimLap){
+    if(!claimOnPerimeter(claimLap.b,gx,gy))claimBreak('left the building');
+    else claimAdvance(gx,gy);
+  }
+  claimSlowCheck(now);
+}
+function claimSlowCheck(now){ // a lap not closed within TRACK_FADE_S of its start is lost
+  if(claimLap&&now-claimLap.t0>TRACK_FADE_S*1000)claimBreak('lap too slow');
+}
+function claimGroupAlpha(g){
+  if(g.state==='live')return TRACK_ALPHA;
+  const t=(animT-g.fadeT0)/(TRACK_FADE_S*1000);return TRACK_ALPHA*Math.max(0,1-t);}
+function claimDrawTracks(){ // on the overlay at 1:1 canvas pixels, on the road, under the starbuggy
+  if(!BUILDING_CLAIM_ON||!boardUp()||!claimGroups.length)return;
+  const hyp=warpFrameNow()>=0;
+  fx.save();
+  for(const g of claimGroups){const a=claimGroupAlpha(g);if(a<=0.01)continue;
+    fx.fillStyle=TRACK_COLOR;fx.globalAlpha=a;
+    let dist=0;
+    for(let i=1;i<g.pts.length;i++){const p=g.pts[i-1],q=g.pts[i];if(q.gap){dist=0;continue;}
+      const horiz=p.y===q.y;if(!horiz&&p.x!==q.x)continue;
+      const len=Math.abs(q.x-p.x)+Math.abs(q.y-p.y);
+      // two tread lines, offset to either side of the road's middle, dashed like the old tire tracks
+      const cx0=(228-p.x),cy0=(244-p.y),cx1=(228-q.x),cy1=(244-q.y);
+      const steps=Math.max(1,Math.round(len));
+      for(let s=0;s<steps;s++){
+        const t0=s/steps,t1=(s+1)/steps;
+        const dd=dist+s;
+        if(Math.floor(dd/TREAD_DASH)%2)continue;
+        for(const off of [-2.2,2.2]){
+          const ax=cx0+(cx1-cx0)*t0,ay=cy0+(cy1-cy0)*t0,bx=cx0+(cx1-cx0)*t1,by=cy0+(cy1-cy0)*t1;
+          const ox=horiz?0:off,oy=horiz?off:0;
+          let X0=Math.min(ax,bx)+ox,Y0=Math.min(ay,by)+oy;
+          if(hyp){const w=warpOffset(X0,Y0);X0+=w[0];Y0+=w[1];}
+          const w=TREAD_W;
+          if(horiz)fx.fillRect((X0)*FXS,(Y0-w/2)*FXS,(Math.abs(bx-ax)+0.15)*FXS,w*FXS);
+          else fx.fillRect((X0-w/2)*FXS,(Y0)*FXS,w*FXS,(Math.abs(by-ay)+0.15)*FXS);
+        }
+      }
+      dist+=len;
+    }
+  }
+  fx.restore();
+}
+function claimNestCells(){const s=new Set();const i=nestLive();if(i>=0)s.add(i);for(const e of extraEggs)s.add(e.i);const n=nestAt();if(n>=0)s.add(n);return s;}
+function claimDrawRoofs(){ // on the overlay at 1:1 canvas pixels, over the buildings, under the nest, the starbuggy and everything that moves
+  if(!BUILDING_CLAIM_ON||!boardUp())return;
+  const v=m.vram,hyp=warpFrameNow()>=0,nests=claimNestCells(),n=CLAIM_DOTS,S=14;
+  fx.save();
+  for(let i=0;i<1024;i++){
+    if(v[i]!==0xba)continue;const r=i>>5,c=i&31;
+    if(c>30||r>30||v[i+1]!==0xbb||v[i+32]!==0xbc||v[i+33]!==0xbd)continue;
+    if((r-4)%3||(c-3)%3||r<4||c<3)continue;
+    if(nests.has(i))continue; // the Spectar's nest keeps its own picture
+    const br=(r-4)/3,bc=(c-3)/3,key=br+','+bc;
+    let x=c*8+1-8,y=r*8+1;
+    if(hyp){const w=warpOffset(c*8+8,r*8+8);x+=w[0];y+=w[1];}
+    const claimed=claimClaimed.has(key),rev=claimed?Math.min(1,(animT-claimClaimed.get(key))/(CLAIM_REVEAL_S*1000)):0;
+    const cell=S/n,rad=cell*0.40,maxD=Math.SQRT2*S/2;
+    for(let j=0;j<n;j++)for(let k=0;k<n;k++){
+      const dx=x+(k+0.5)*cell,dy=y+(j+0.5)*cell;
+      let filled=false,grow=1;
+      if(claimed){const dist=Math.hypot((k+0.5)*cell-S/2,(j+0.5)*cell-S/2);const front=rev*maxD*1.05;if(dist<=front){filled=true;grow=Math.min(1,(front-dist)/(cell*0.8)+0.3);}}
+      fx.beginPath();fx.arc(dx*FXS,dy*FXS,rad*FXS*(filled?grow:1),0,Math.PI*2);
+      if(filled){fx.fillStyle=CLAIM_MOSAIC[(j*n+k)%CLAIM_MOSAIC.length];fx.fill();}
+      else{fx.lineWidth=CLAIM_RING_WIDTH*FXS;fx.strokeStyle=CLAIM_RING_COLOR;fx.stroke();}
+    }
+  }
+  fx.restore();
+}
+window.claimState=()=>({why:claimBreakWhy,at:claimAt,head:claimHead,on:BUILDING_CLAIM_ON,claimed:[...claimClaimed.keys()],lap:claimLap?{b:claimLap.b,turn:claimLap.turn,s0:+claimLap.s0.toFixed(1),last:claimLap.last,prog:+claimLap.prog.toFixed(2),age:animT-claimLap.t0}:null,
+  run:claimRun?{sx:claimRun.sx,sy:claimRun.sy,group:!!claimRun.group}:null,groups:claimGroups.map(g=>({state:g.state,pts:g.pts.length,alpha:+claimGroupAlpha(g).toFixed(3)})),
+  breaks:claimDbg.breaks.slice(-10),score:PL[activeIdx()].total,pos:[m.ram[0x1c],m.ram[0x1d]],maze:claimMaze(m.ram[0x1c],m.ram[0x1d])});
+// ==================== END CLAIM THE BUILDING ====================
 }catch(err){msg.textContent='Error: '+err;}
 })();
 if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('sw.js').catch(()=>{});
