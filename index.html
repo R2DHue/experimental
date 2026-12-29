@@ -1058,6 +1058,7 @@ if(MAZE_ACTIVE){
 const mazeBaseBuf=document.createElement('canvas');mazeBaseBuf.width=240;mazeBaseBuf.height=256;
 const mazeBaseG=mazeBaseBuf.getContext('2d');
 const mazeFxBuf=document.createElement('canvas'),mazeFxG=mazeFxBuf.getContext('2d');
+const MAZE_HEADER_KEEP=20; // v217: game pixels from the top of the screen that the playfield zoom must leave alone (the header display ends at y 19.5)
 function mazeZoomApply(){ // scale the active N x N playfield (y = 16..16+W) to fill the 240x240 playfield; header stays 1:1
   if(!MAZE_ACTIVE||!MAZE_FILL_PLAYFIELD||!boardUp())return;
   const W=MAZE_PLAYFIELD_PX;
@@ -1066,22 +1067,30 @@ function mazeZoomApply(){ // scale the active N x N playfield (y = 16..16+W) to 
   ctx.save();ctx.imageSmoothingEnabled=false;
   ctx.clearRect(0,16,240,240);ctx.drawImage(mazeBaseBuf,0,16,W,W,0,16,240,240);
   ctx.restore();
+  // v217: the zoom starts at y = 16, but the header display reaches down to y = 19.5, so the zoom was stretching the bottom of the
+  // scoreboard: the bottoms of the digits were pushed down and "0" read as "n" with a stray underscore, and HI SCR was wiped out.
+  // Put the unscaled header back, down to y = 20 (the fuchsia border starts at about 21.75, so the board's top edge is not covered).
+  ctx.drawImage(mazeBaseBuf,0,0,240,MAZE_HEADER_KEEP,0,0,240,MAZE_HEADER_KEEP);
   // Hi-res vector/sprite overlay (#fx)
   if(mazeFxBuf.width!==fxc.width||mazeFxBuf.height!==fxc.height){mazeFxBuf.width=fxc.width;mazeFxBuf.height=fxc.height;}
   mazeFxG.setTransform(1,0,0,1,0,0);mazeFxG.clearRect(0,0,fxc.width,fxc.height);mazeFxG.drawImage(fxc,0,0);
-  fx.save();fx.setTransform(1,0,0,1,0,0);fx.imageSmoothingEnabled=true;fx.imageSmoothingQuality='high';
+  fx.save();fx.setTransform(1,0,0,1,0,0);fx.imageSmoothingEnabled=true;fx.imageSmoothingQuality='medium'; // v217: 'high' made this small enlargement (8x8: 1.11x) cost so much that the frame rate fell to about half
   fx.clearRect(0,16*FXS,240*FXS,240*FXS);
   fx.drawImage(mazeFxBuf,0,16*FXS,W*FXS,W*FXS,0,16*FXS,240*FXS,240*FXS);
   fx.restore();
+  fx.save();fx.setTransform(1,0,0,1,0,0); // v217: the header display back, unscaled (see above)
+  fx.drawImage(mazeFxBuf,0,0,fxc.width,MAZE_HEADER_KEEP*FXS,0,0,fxc.width,MAZE_HEADER_KEEP*FXS);fx.restore();
   // Smooth hyperspace warp canvas (#cw), if visible
   if(cwOn&&cwv&&cwx){
     if(mazeFxBuf.width!==cwv.width||mazeFxBuf.height!==cwv.height){mazeFxBuf.width=cwv.width;mazeFxBuf.height=cwv.height;}
     mazeFxG.setTransform(1,0,0,1,0,0);mazeFxG.clearRect(0,0,cwv.width,cwv.height);mazeFxG.drawImage(cwv,0,0);
     const s=cwv.width/240;
-    cwx.save();cwx.setTransform(1,0,0,1,0,0);cwx.imageSmoothingEnabled=true;cwx.imageSmoothingQuality='high';
+    cwx.save();cwx.setTransform(1,0,0,1,0,0);cwx.imageSmoothingEnabled=true;cwx.imageSmoothingQuality='medium'; // v217: see above
     cwx.clearRect(0,16*s,240*s,240*s);
     cwx.drawImage(mazeFxBuf,0,16*s,W*s,W*s,0,16*s,240*s,240*s);
     cwx.restore();
+    cwx.save();cwx.setTransform(1,0,0,1,0,0); // v217: the header display back, unscaled (see above)
+    cwx.drawImage(mazeFxBuf,0,0,cwv.width,MAZE_HEADER_KEEP*s,0,0,cwv.width,MAZE_HEADER_KEEP*s);cwx.restore();
   }
 }
 // ==================== END MAZE GRID SIZE ====================
@@ -6145,10 +6154,32 @@ function claimDrawTracks(){ // on the overlay at 1:1 canvas pixels, on the road,
   fx.restore();
 }
 function claimNestCells(){const s=new Set();const i=nestLive();if(i>=0)s.add(i);for(const e of extraEggs)s.add(e.i);const n=nestAt();if(n>=0)s.add(n);return s;}
+// v217: the roof pictures are drawn ONCE into small offscreen canvases and then copied onto the roofs with drawImage. In v216 every roof's 36 circles
+// were stroked (or filled) straight onto the overlay on every frame. That drawing was cheap by itself, but afterwards copying the overlay for the
+// playfield zoom (mazeZoomApply) became about three times slower, and that copy is what made the whole game crawl. Copying ready-made pictures
+// onto the overlay does not have that effect.
+const claimRoofCache={fxs:0,empty:null,full:null,scratch:null}; // rebuilt when the overlay's scale (FXS) changes, e.g. on resize or zoom
+function claimRoofSprites(){
+  const C=claimRoofCache;if(C.fxs===FXS&&C.empty)return C;
+  const S=14,n=CLAIM_DOTS,cell=S/n,rad=cell*0.40,px=Math.ceil(S*FXS)+1;
+  const mk=()=>{const c=document.createElement('canvas');c.width=px;c.height=px;return c;};
+  C.empty=mk();C.full=mk();{const g=C.empty.getContext('2d'),f=C.full.getContext('2d');
+    for(let j=0;j<n;j++)for(let k=0;k<n;k++){const dx=(k+0.5)*cell*FXS,dy=(j+0.5)*cell*FXS;
+      g.beginPath();g.arc(dx,dy,rad*FXS,0,Math.PI*2);g.lineWidth=CLAIM_RING_WIDTH*FXS;g.strokeStyle=CLAIM_RING_COLOR;g.stroke();
+      f.beginPath();f.arc(dx,dy,rad*FXS,0,Math.PI*2);f.fillStyle=CLAIM_MOSAIC[(j*n+k)%CLAIM_MOSAIC.length];f.fill();}}
+  C.scratch=mk();C.fxs=FXS;return C;}
+function claimRevealSprite(rev){ // a roof part way through its reveal: the empty circles, with the dots filled in from the center outward
+  const C=claimRoofSprites(),S=14,n=CLAIM_DOTS,cell=S/n,rad=cell*0.40,maxD=Math.SQRT2*S/2;
+  const g=C.scratch.getContext('2d');g.setTransform(1,0,0,1,0,0);g.clearRect(0,0,C.scratch.width,C.scratch.height);
+  for(let j=0;j<n;j++)for(let k=0;k<n;k++){
+    const dx=(k+0.5)*cell*FXS,dy=(j+0.5)*cell*FXS;
+    const dist=Math.hypot((k+0.5)*cell-S/2,(j+0.5)*cell-S/2),front=rev*maxD*1.05;
+    if(dist<=front){const grow=Math.min(1,(front-dist)/(cell*0.8)+0.3);g.beginPath();g.arc(dx,dy,rad*FXS*grow,0,Math.PI*2);g.fillStyle=CLAIM_MOSAIC[(j*n+k)%CLAIM_MOSAIC.length];g.fill();}
+    else{g.beginPath();g.arc(dx,dy,rad*FXS,0,Math.PI*2);g.lineWidth=CLAIM_RING_WIDTH*FXS;g.strokeStyle=CLAIM_RING_COLOR;g.stroke();}}
+  return C.scratch;}
 function claimDrawRoofs(){ // on the overlay at 1:1 canvas pixels, over the buildings, under the nest, the starbuggy and everything that moves
   if(!BUILDING_CLAIM_ON||!boardUp())return;
-  const v=m.vram,hyp=warpFrameNow()>=0,nests=claimNestCells(),n=CLAIM_DOTS,S=14;
-  fx.save();
+  const v=m.vram,hyp=warpFrameNow()>=0,nests=claimNestCells(),C=claimRoofSprites();
   for(let i=0;i<1024;i++){
     if(v[i]!==0xba)continue;const r=i>>5,c=i&31;
     if(c>30||r>30||v[i+1]!==0xbb||v[i+32]!==0xbc||v[i+33]!==0xbd)continue;
@@ -6157,18 +6188,10 @@ function claimDrawRoofs(){ // on the overlay at 1:1 canvas pixels, over the buil
     const br=(r-4)/3,bc=(c-3)/3,key=br+','+bc;
     let x=c*8+1-8,y=r*8+1;
     if(hyp){const w=warpOffset(c*8+8,r*8+8);x+=w[0];y+=w[1];}
-    const claimed=claimClaimed.has(key),rev=claimed?Math.min(1,(animT-claimClaimed.get(key))/(CLAIM_REVEAL_S*1000)):0;
-    const cell=S/n,rad=cell*0.40,maxD=Math.SQRT2*S/2;
-    for(let j=0;j<n;j++)for(let k=0;k<n;k++){
-      const dx=x+(k+0.5)*cell,dy=y+(j+0.5)*cell;
-      let filled=false,grow=1;
-      if(claimed){const dist=Math.hypot((k+0.5)*cell-S/2,(j+0.5)*cell-S/2);const front=rev*maxD*1.05;if(dist<=front){filled=true;grow=Math.min(1,(front-dist)/(cell*0.8)+0.3);}}
-      fx.beginPath();fx.arc(dx*FXS,dy*FXS,rad*FXS*(filled?grow:1),0,Math.PI*2);
-      if(filled){fx.fillStyle=CLAIM_MOSAIC[(j*n+k)%CLAIM_MOSAIC.length];fx.fill();}
-      else{fx.lineWidth=CLAIM_RING_WIDTH*FXS;fx.strokeStyle=CLAIM_RING_COLOR;fx.stroke();}
-    }
+    let pic=C.empty;
+    if(claimClaimed.has(key)){const rev=Math.min(1,(animT-claimClaimed.get(key))/(CLAIM_REVEAL_S*1000));pic=rev>=1?C.full:claimRevealSprite(rev);}
+    fx.drawImage(pic,x*FXS,y*FXS);
   }
-  fx.restore();
 }
 window.claimState=()=>({why:claimBreakWhy,at:claimAt,head:claimHead,on:BUILDING_CLAIM_ON,claimed:[...claimClaimed.keys()],lap:claimLap?{b:claimLap.b,turn:claimLap.turn,s0:+claimLap.s0.toFixed(1),last:claimLap.last,prog:+claimLap.prog.toFixed(2),age:animT-claimLap.t0}:null,
   run:claimRun?{sx:claimRun.sx,sy:claimRun.sy,group:!!claimRun.group}:null,groups:claimGroups.map(g=>({state:g.state,pts:g.pts.length,alpha:+claimGroupAlpha(g).toFixed(3)})),
