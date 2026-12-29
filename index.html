@@ -3239,28 +3239,19 @@ function frameHit(cx,cy,c,s){const b=BORDER,r=b.RC;
   if(kx!==null&&ky!==null){const ox=cx-kx,oy=cy-ky,B2=ox*c+oy*s,C2=ox*ox+oy*oy-r*r,D2=B2*B2-C2; // inside the corner's square: the arc
     if(D2>=0){d=-B2+Math.sqrt(D2);x=cx+c*d;y=cy+s*d;ang=Math.atan2(y-ky,x-kx)+Math.PI/2;}}
   return [d,x,y,ang];}
-// the frame, drawn once into its own canvas (overlay resolution) and copied onto the overlay each frame; gaps are cut into that canvas
-const frameC=document.createElement('canvas'),frameG=frameC.getContext('2d');let frameFXS=0,frameCut=0;
+// the frame, stroked straight onto the overlay each frame (no offscreen canvas blit); explosion gaps are masked directly over the gap intervals
 function framePath(g,S){const b=BORDER,r=b.RC;g.beginPath();g.moveTo((b.L+r)*S,b.T*S);g.lineTo((b.R-r)*S,b.T*S);g.arcTo(b.R*S,b.T*S,b.R*S,(b.T+r)*S,r*S);
   g.lineTo(b.R*S,(b.B-r)*S);g.arcTo(b.R*S,b.B*S,(b.R-r)*S,b.B*S,r*S);g.lineTo((b.L+r)*S,b.B*S);g.arcTo(b.L*S,b.B*S,b.L*S,(b.B-r)*S,r*S);
   g.lineTo(b.L*S,(b.T+r)*S);g.arcTo(b.L*S,b.T*S,(b.L+r)*S,b.T*S,r*S);g.closePath();}
-function frameBuild(){frameC.width=240*FXS;frameC.height=256*FXS;const g=frameG;g.setTransform(1,0,0,1,0,0);g.clearRect(0,0,frameC.width,frameC.height);
-  framePath(g,FXS);g.lineWidth=FRAME.W*FXS;g.strokeStyle=`rgb(${FRAME.RGB[0]},${FRAME.RGB[1]},${FRAME.RGB[2]})`;g.stroke();frameFXS=FXS;frameCut=0;
-  playerExplosionFrameRebuilt();} // a whole frame again: any gaps still due are cut afresh
 function frameHideRom(img){ // the game's cyan line around the maze is left out of its picture (the fuchsia frame replaces it)
   if(!FRAME_ON||!boardUp())return;const line=(0xff000000|(m.palette[5][2]<<16)|(m.palette[5][1]<<8)|m.palette[5][0])>>>0,bg=0xff000000|(m.palette[7][2]<<16)|(m.palette[7][1]<<8)|m.palette[7][0];
   const rx=MAZE_FRAME_R-1,by=MAZE_FRAME_B-1;
   for(let x=7;x<=rx;x++)for(const y of [23,by]){const j=y*256+x+8;if(img[j]>>>0===line)img[j]=bg;}
   for(let y=23;y<=by;y++)for(const x of [7,rx]){const j=y*256+x+8;if(img[j]>>>0===line)img[j]=bg;}}
-function drawFrame(){ // on the overlay, under everything else; vector stroke directly when intact (avoids 1200x1280 canvas blit every frame), frameC only while explosion gaps are cut
+function drawFrame(){ // on the overlay, under everything else: stroked straight onto #fx each frame (4 lines + 4 arcTo)
   if(!FRAME_ON||!boardUp())return;
-  if(!playerExplosionCutsFrame()){
-    if(frameCut){frameCut=0;playerExplosionFrameRebuilt();}
-    fxSetPx();framePath(fx,FXS);fx.lineWidth=FRAME.W*FXS;fx.strokeStyle=`rgb(${FRAME.RGB[0]},${FRAME.RGB[1]},${FRAME.RGB[2]})`;fx.stroke();return;
-  }
-  if(frameFXS!==FXS)frameBuild();
-  frameCut+=playerExplosionCutFrameGaps(frameG,FXS);
-  fxSetPx();fx.drawImage(frameC,0,0);}
+  fxSetPx();framePath(fx,FXS);fx.lineWidth=FRAME.W*FXS;fx.strokeStyle=`rgb(${FRAME.RGB[0]},${FRAME.RGB[1]},${FRAME.RGB[2]})`;fx.stroke();
+  if(playerExplosionCutsFrame())playerExplosionCutFrameGaps(fx,FXS);}
 // ==================== END BOARD FRAME ====================
 //
 //
@@ -3398,7 +3389,7 @@ const PE=PLAYER_EXPLOSION; // short name inside this section only
 const PEX_BINS=90,pexCDF=new Float32Array(PEX_BINS); // how far the board reaches in each of 90 directions (for AIM_ACROSS_BOARD)
 const pexDX=new Float32Array(PLAYER_EXPLOSION_MAX_DOTS),pexDY=new Float32Array(PLAYER_EXPLOSION_MAX_DOTS); // each dot: direction x its distance share (0..1)
 const pexGapT=new Float32Array(PLAYER_EXPLOSION_MAX_DOTS),pexGapX=new Float32Array(PLAYER_EXPLOSION_MAX_DOTS),pexGapY=new Float32Array(PLAYER_EXPLOSION_MAX_DOTS),
-  pexGapA=new Float32Array(PLAYER_EXPLOSION_MAX_DOTS),pexGapDone=new Uint8Array(PLAYER_EXPLOSION_MAX_DOTS); // each dot: when / where / at what angle it crosses the frame, and whether its gap is cut
+  pexGapA=new Float32Array(PLAYER_EXPLOSION_MAX_DOTS); // each dot: when / where / at what angle it crosses the frame
 const PEX_LUT=(()=>{const C=PLAYER_EXPLOSION_COLORS,n=128,o=[];for(let i=0;i<n;i++){const u=i/(n-1);let k=0;while(k<C.length-2&&C[k+1][0]<u)k++;
   const a=C[k],b=C[k+1],f=Math.min(1,Math.max(0,(u-a[0])/(b[0]-a[0]||1))),c=j=>a[j]+(b[j]-a[j])*f;
   o.push([`rgb(${c(1)|0},${c(2)|0},${c(3)|0})`,c(4)]);}return o;})();
@@ -3453,22 +3444,22 @@ function playerExplosionStart(cx,cy){ // the starbuggy has just exploded at (cx,
   for(let i=0;i<n;i++){const a=(tot>0&&Math.random()<aimP)?aim():Math.random()*Math.PI*2,fr=i<rimN?rimMin+(1-rimMin)*Math.random():rimMin*Math.sqrt(Math.random());
     const c=Math.cos(a),s=Math.sin(a);pexDX[i]=c*fr;pexDY[i]=s*fr;
     const [d,hx,hy,ha]=frameHit(cx,cy,c,s);pexGapT[i]=fr>0?playerExplosionTimeAt(d/(fr*v)):1e9;pexGapX[i]=hx;pexGapY[i]=hy;pexGapA[i]=ha;} // where and when it crosses the frame
-  pexGapDone.fill(0);if(frameCut)frameFXS=0; // a whole frame again for the new explosion
+  // frame is stroked fresh each frame; no cached canvas to reset
 }
 function playerExplosionTick(){ // once per game step, frozen or not
   if(!boom)return;boom.f++;
   if(boom.f>boom.P.T*60)boom.on=false;
   if(!boom.on&&(alive()||!boardUp())){boom.holes=false;boom=null;} // the next starbuggy is on the board (or the board is gone): the frame heals
 }
-// the BOARD FRAME's three calls into this explosion
+// the BOARD FRAME's calls into this explosion
 function playerExplosionCutsFrame(){return !!(boom&&boom.holes);}
-function playerExplosionFrameRebuilt(){pexGapDone.fill(0);}
-function playerExplosionCutFrameGaps(g,S){ // cuts the gaps of the dots that have reached the frame by now; returns how many it cut
-  if(!boom||!boom.holes||PE.PLAYER_EXPLOSION_BORDER_GAP_SIZE<=0)return 0;const t=boom.f/60,hl=PE.PLAYER_EXPLOSION_BORDER_GAP_SIZE*S,hw=(FRAME.W+1)*S;let n=0;
-  g.globalCompositeOperation='destination-out';g.fillStyle='#000';
-  for(let i=0;i<boom.n;i++){if(pexGapDone[i]||pexGapT[i]>t)continue;pexGapDone[i]=1;n++;
-    g.setTransform(Math.cos(pexGapA[i]),Math.sin(pexGapA[i]),-Math.sin(pexGapA[i]),Math.cos(pexGapA[i]),pexGapX[i]*S,pexGapY[i]*S);g.fillRect(-hl/2,-hw/2,hl,hw);}
-  g.setTransform(1,0,0,1,0,0);g.globalCompositeOperation='source-over';return n;}
+function playerExplosionCutFrameGaps(g,S){ // masks out the gap intervals of every dot that has reached the frame by now, straight onto #fx (under fxSetPx)
+  if(!boom||!boom.holes||PE.PLAYER_EXPLOSION_BORDER_GAP_SIZE<=0)return;
+  const t=boom.f/60,hl=PE.PLAYER_EXPLOSION_BORDER_GAP_SIZE*S,hw=(FRAME.W+1)*S;
+  g.save();g.globalCompositeOperation='destination-out';g.fillStyle='#000';
+  for(let i=0;i<boom.n;i++){if(pexGapT[i]>t)continue;
+    g.save();g.translate(pexGapX[i]*S,pexGapY[i]*S);g.rotate(pexGapA[i]);g.fillRect(-hl/2,-hw/2,hl,hw);g.restore();}
+  g.restore();}
 // the dot picture: expdot.png (the user's white disc), tinted to the color of the moment; made once per size and color
 const pexDotImg=new Image();pexDotImg.src='expdot.png';const pexDotCache=new Map();
 function playerExplosionDot(D,col){const key=D+'|'+col;let c=pexDotCache.get(key);if(c)return c;
