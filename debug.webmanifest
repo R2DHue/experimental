@@ -1,6 +1,6 @@
 {
-  "name": "Targ Debug",
-  "short_name": "Targ Debug",
+  "name": "StarBuggy Experimental Debug",
+  "short_name": "Exp Debug",
   "start_url": "./debug.html?dbg",
   "scope": "./",
   "display": "standalone",

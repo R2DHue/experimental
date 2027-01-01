@@ -4,21 +4,21 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black"><!-- v137: was black-translucent; see THE TOP-EDGE BAND in the style sheet -->
-<meta name="apple-mobile-web-app-title" content="Targ">
+<meta name="apple-mobile-web-app-title" content="Experimental">
 <meta name="robots" content="noindex,nofollow">
 <link rel="apple-touch-icon" sizes="180x180" href="icon-180.png">
 <link rel="icon" type="image/png" href="icon-192.png">
 <link rel="manifest" href="manifest.webmanifest" id="manif">
 <meta name="theme-color" content="#000000">
-<title>Targ</title>
+<title>StarBuggy Experimental</title>
 <script>
 // v96: opening index.html?dbg or ?debug also presents as "Targ Debug" (manifest, title, Home Screen name),
 // so a shared debug link can be added to the Home Screen. The normal game (no flag) keeps manifest.webmanifest
 // and the title "Targ". debug.html is the dedicated Home Screen entry; it redirects here with ?dbg.
 if(/[?&](?:dbg|debug)\b/.test(location.search)){
   var m=document.getElementById('manif');if(m)m.href='debug.webmanifest';
-  document.title='Targ Debug';
-  var t=document.querySelector('meta[name="apple-mobile-web-app-title"]');if(t)t.setAttribute('content','Targ Debug');
+  document.title='StarBuggy Experimental Debug';
+  var t=document.querySelector('meta[name="apple-mobile-web-app-title"]');if(t)t.setAttribute('content','Exp Debug');
 }
 </script>
 <style>

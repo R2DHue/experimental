@@ -1,6 +1,6 @@
 {
-  "name": "Targ",
-  "short_name": "Targ",
+  "name": "StarBuggy Experimental",
+  "short_name": "Experimental",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
